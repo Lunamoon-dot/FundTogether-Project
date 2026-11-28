@@ -94,6 +94,22 @@ function parseJson<T>(text: string, fallback: T): T {
 
 const range = (count: bigint | number) => Array.from({ length: Number(count) }, (_, i) => BigInt(i + 1))
 
+/**
+ * The escrow's logs in one block. Terms and evidence text live only in event logs; the
+ * contract records which blocks hold them, so nothing ever scans the chain. A mined block
+ * does not change, so each one is fetched once.
+ */
+const logCache = new Map<bigint, Promise<any[]>>()
+function escrowLogsAt(blockNumber: bigint): Promise<any[]> {
+  let logs = logCache.get(blockNumber)
+  if (!logs) {
+    logs = publicClient.getContractEvents({ ...escrow, fromBlock: blockNumber, toBlock: blockNumber })
+    logs.catch(() => logCache.delete(blockNumber))
+    logCache.set(blockNumber, logs)
+  }
+  return logs
+}
+
 export async function loadSnapshot(me: Address): Promise<Snapshot> {
   const [block, campaignCount, caseCount, poolSize, judgeBond, minContribution] = await Promise.all([
     publicClient.getBlock(),
@@ -103,19 +119,21 @@ export async function loadSnapshot(me: Address): Promise<Snapshot> {
     read(court, 'judgeBond'),
     read(escrow, 'minContribution'),
   ])
-  const [created, submitted] = await Promise.all([
-    publicClient.getContractEvents({ ...escrow, eventName: 'CampaignCreated', fromBlock: 0n }),
-    publicClient.getContractEvents({ ...escrow, eventName: 'EvidenceSubmitted', fromBlock: 0n }),
-  ])
 
   const campaigns = await Promise.all(
     range(campaignCount).map(async (id): Promise<Campaign> => {
-      const [campaign, milestones, myContribution, myRefundClaimed] = await Promise.all([
+      const [campaign, milestones, myContribution, myRefundClaimed, textBlocks] = await Promise.all([
         read(escrow, 'getCampaign', [id]),
         read(escrow, 'getMilestones', [id]),
         read(escrow, 'contributionOf', [id, me]),
         read(escrow, 'refundClaimed', [id, me]),
+        read(escrow, 'textBlocks', [id]),
       ])
+      const logs = (await Promise.all((textBlocks as bigint[]).map(escrowLogsAt)))
+        .flat()
+        .filter((log: any) => log.args.campaignId === id)
+      const created = logs.filter((log: any) => log.eventName === 'CampaignCreated')
+      const submitted = logs.filter((log: any) => log.eventName === 'EvidenceSubmitted')
       const createdLog = created.find((log: any) => log.args.campaignId === id) as any
       const terms = parseJson<Terms>(createdLog?.args.terms ?? '', {
         title: `Campaign #${id}`,

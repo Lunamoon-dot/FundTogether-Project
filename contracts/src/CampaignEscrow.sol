@@ -74,6 +74,7 @@ contract CampaignEscrow is ReentrancyGuard, IConflictSource {
     uint256 public campaignCount;
     mapping(uint256 => Campaign) private _campaigns;
     mapping(uint256 => Milestone[]) private _milestones;
+    mapping(uint256 => uint64[]) private _textBlocks;
     mapping(uint256 => mapping(address => uint256)) public contributionOf;
     mapping(uint256 => mapping(address => bool)) public refundClaimed;
 
@@ -166,6 +167,7 @@ contract CampaignEscrow is ReentrancyGuard, IConflictSource {
         c.goal = goal;
         c.judgeFee = judgeFee;
         c.termsHash = keccak256(bytes(terms));
+        _textBlocks[campaignId].push(uint64(block.number));
         emit CampaignCreated(
             campaignId,
             msg.sender,
@@ -237,6 +239,7 @@ contract CampaignEscrow is ReentrancyGuard, IConflictSource {
         m.courts = 1;
         m.evidenceHash = keccak256(bytes(evidence));
         m.caseId = court.openCase(campaignId, c.current, m.evidenceHash, c.judgeFee, 0);
+        _textBlocks[campaignId].push(uint64(block.number));
         emit EvidenceSubmitted(
             campaignId, c.current, m.submissions, m.caseId, m.evidenceHash, evidence
         );
@@ -335,6 +338,13 @@ contract CampaignEscrow is ReentrancyGuard, IConflictSource {
 
     function getMilestones(uint256 campaignId) external view returns (Milestone[] memory) {
         return _milestones[campaignId];
+    }
+
+    /// @notice Block numbers whose logs carry this campaign's terms and evidence text, in order:
+    ///         the creation block, then one per evidence submission. Lets a client fetch the
+    ///         text from exactly those blocks instead of scanning the chain.
+    function textBlocks(uint256 campaignId) external view returns (uint64[] memory) {
+        return _textBlocks[campaignId];
     }
 
     // -------------------------------------------------------------- internal

@@ -6,6 +6,9 @@
     "dev": "node dev/start.mjs",
     "chain": "node dev/start.mjs --no-app",
     "seed": "node app/scripts/seed.mjs",
+    "deploy": "node dev/deploy.mjs",
+    "app": "npm --prefix app run vite",
+    "build": "npm --prefix app run build",
     "test": "node dev/test.mjs"
   }
 }

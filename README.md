@@ -17,6 +17,18 @@ milestone, sau khi một tòa 3 Judge chọn ngẫu nhiên bỏ phiếu PASS cho
 | G3 | Mô hình giải tích, mô phỏng, đo gas | Xong: [`research/FINDINGS.md`](research/FINDINGS.md) |
 | G4 | Thử nghiệm với người thật | Chưa bắt đầu |
 
+### Đường tới bản chạy thật
+
+| Bước | Nội dung | Trạng thái |
+| --- | --- | --- |
+| P1 | Ví thật trong giao diện, script triển khai lên Arc testnet, đọc dữ liệu không cần quét chain | Mã xong; chưa triển khai, chưa thử với ví thật |
+| P2 | Cách bốc Judge không thể tính trước (trên Arc `prevrandao` = 0) | **Chặn tiền thật.** Chưa làm |
+| P3 | Mức cọc Judge theo số tiền của vụ xét | Chưa làm |
+| P4 | Giao diện cho người dùng thật: chỉ dẫn từng bước, điện thoại, trang hướng dẫn | Chưa làm |
+| P5 | Thử với cộng đồng trên testnet (cũng là G4) | Chưa bắt đầu |
+| P6 | Kiểm toán độc lập, rà soát pháp lý | Cần bên ngoài |
+| P7 | Mainnet với hạn mức nhỏ | Sau P6 |
+
 ## Chạy
 
 Cần Node 20+ và Foundry. Trên Windows, Foundry chạy trong WSL (mặc định distro `Ubuntu-24.04`;
@@ -29,7 +41,18 @@ npm run seed     # (terminal khác) nạp ba campaign mẫu ở ba trạng thái
 npm test         # forge test
 ```
 
-Giao diện dùng 10 tài khoản thử nghiệm công khai của Anvil: chọn vai ở góc trên bên phải.
+### Triển khai lên Arc testnet
+
+```bash
+# trong WSL, một lần: tạo keystore cho ví triển khai (ví cần ít USDC testnet từ faucet.circle.com)
+cast wallet import ft-deployer --interactive
+
+npm run deploy -- arc-testnet ft-deployer   # triển khai và trỏ giao diện vào bản đó
+npm run app                                 # mở giao diện; người dùng ký bằng ví trình duyệt
+npm run deploy -- arc-testnet --use         # máy khác: trỏ giao diện vào bản đã triển khai
+```
+
+Ở chế độ local, giao diện dùng 10 tài khoản thử nghiệm công khai của Anvil: chọn vai ở góc trên bên phải.
 Thanh màu tối cho phép tua thời gian của chain để vượt qua các hạn chót.
 
 ## Cấu trúc

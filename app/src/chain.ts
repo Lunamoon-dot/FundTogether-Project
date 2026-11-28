@@ -1,19 +1,44 @@
-// Everything that talks to the chain: clients, demo accounts, sending transactions.
+// Everything that talks to the chain: clients, accounts, sending transactions.
+// Two modes, chosen by the deployment file: a local Anvil chain with its public demo
+// accounts, or a public chain where the visitor's own browser wallet signs.
 import {
   BaseError,
   ContractFunctionRevertedError,
   createPublicClient,
   createWalletClient,
+  custom,
+  defineChain,
+  getAddress,
   http,
+  keccak256,
   maxUint256,
   type Abi,
   type Address,
   type Hex,
+  type TransactionReceipt,
 } from 'viem'
 import { mnemonicToAccount } from 'viem/accounts'
-import { foundry } from 'viem/chains'
 import abiJson from './generated/abi.json'
-import deployment from './generated/deployment.json'
+import deploymentJson from './generated/deployment.json'
+
+type Deployment = {
+  chainId: number
+  rpcUrl: string
+  token: string
+  escrow: string
+  court: string
+  local?: boolean
+  chainName?: string
+  explorer?: string
+  tokenSymbol?: string
+  nativeCurrency?: { name: string; symbol: string; decimals: number }
+}
+const deployment = deploymentJson as Deployment
+
+export const isLocal = deployment.local !== false
+export const SYMBOL = deployment.tokenSymbol ?? 'mUSDC'
+export const chainName = deployment.chainName ?? 'Chain local'
+export const explorer = deployment.explorer ?? ''
 
 export const addresses = {
   token: deployment.token as Address,
@@ -27,10 +52,16 @@ export const abis = {
   token: abiJson.MockUSDC as Abi,
 }
 
-const chain = { ...foundry, id: deployment.chainId }
+const chain = defineChain({
+  id: deployment.chainId,
+  name: chainName,
+  nativeCurrency: deployment.nativeCurrency ?? { name: 'Ether', symbol: 'ETH', decimals: 18 },
+  rpcUrls: { default: { http: [deployment.rpcUrl] } },
+  blockExplorers: explorer ? { default: { name: 'Explorer', url: explorer } } : undefined,
+})
 const transport = http(deployment.rpcUrl)
 
-export const publicClient = createPublicClient({ chain, transport, pollingInterval: 1000 })
+export const publicClient = createPublicClient({ chain, transport, pollingInterval: isLocal ? 1000 : 4000 })
 
 /** Anvil's public test mnemonic. These keys are known to everyone and only work locally. */
 const MNEMONIC = 'test test test test test test test test test test test junk'
@@ -47,34 +78,109 @@ const LABELS = [
   'Judge 5',
 ]
 
-export const demoAccounts = LABELS.map((label, addressIndex) => {
-  const account = mnemonicToAccount(MNEMONIC, { addressIndex })
-  return { label, account, address: account.address }
-})
+export const demoAccounts = isLocal
+  ? LABELS.map((label, addressIndex) => {
+      const account = mnemonicToAccount(MNEMONIC, { addressIndex })
+      return { label, account, address: account.address }
+    })
+  : []
+
+export const short = (address: string) => `${address.slice(0, 6)}…${address.slice(-4)}`
 
 export function labelOf(address: Address | string): string {
   const found = demoAccounts.find((a) => a.address.toLowerCase() === address.toLowerCase())
-  return found ? found.label : `${address.slice(0, 6)}…${address.slice(-4)}`
+  return found ? found.label : short(address)
+}
+
+// ---- browser wallet (public chains) ------------------------------------------------------
+
+type Provider = {
+  request(args: { method: string; params?: unknown }): Promise<unknown>
+  on?(event: string, handler: (payload: never) => void): void
+  removeListener?(event: string, handler: (payload: never) => void): void
+}
+const provider = (): Provider | undefined => (window as unknown as { ethereum?: Provider }).ethereum
+
+/** Asks the wallet for an account. Shows the wallet's own permission prompt. */
+export async function connectWallet(): Promise<Address> {
+  const wallet = provider()
+  if (!wallet) throw new Error('Không tìm thấy ví trong trình duyệt. Hãy cài một ví như MetaMask rồi tải lại trang.')
+  try {
+    const accounts = (await wallet.request({ method: 'eth_requestAccounts' })) as string[]
+    if (!accounts.length) throw new Error('Ví không cấp tài khoản nào.')
+    return getAddress(accounts[0])
+  } catch (error) {
+    throw new Error(explain(error))
+  }
+}
+
+/** The account already authorised for this site, without prompting. */
+export async function connectedWallet(): Promise<Address | null> {
+  const accounts = ((await provider()?.request({ method: 'eth_accounts' })) ?? []) as string[]
+  return accounts.length ? getAddress(accounts[0]) : null
+}
+
+export function watchWallet(onChange: (account: Address | null) => void): () => void {
+  const wallet = provider()
+  if (!wallet?.on) return () => {}
+  const handler = ((accounts: string[]) => onChange(accounts.length ? getAddress(accounts[0]) : null)) as never
+  wallet.on('accountsChanged', handler)
+  return () => wallet.removeListener?.('accountsChanged', handler)
+}
+
+/** Makes the wallet point at the chain the contracts live on, adding it when unknown. */
+async function ensureChain(wallet: Provider) {
+  const current = Number((await wallet.request({ method: 'eth_chainId' })) as string)
+  if (current === chain.id) return
+  const chainId = `0x${chain.id.toString(16)}`
+  try {
+    await wallet.request({ method: 'wallet_switchEthereumChain', params: [{ chainId }] })
+  } catch (error) {
+    if ((error as { code?: number }).code !== 4902) throw error
+    await wallet.request({
+      method: 'wallet_addEthereumChain',
+      params: [
+        {
+          chainId,
+          chainName: chain.name,
+          nativeCurrency: chain.nativeCurrency,
+          rpcUrls: [deployment.rpcUrl],
+          blockExplorerUrls: explorer ? [explorer] : [],
+        },
+      ],
+    })
+  }
+}
+
+async function signer(from: Address) {
+  if (isLocal) {
+    const demo = demoAccounts.find((a) => a.address === from)
+    if (!demo) throw new Error('Không tìm thấy tài khoản')
+    return { account: demo.account, wallet: createWalletClient({ account: demo.account, chain, transport }) }
+  }
+  const injected = provider()
+  if (!injected) throw new Error('Không tìm thấy ví trong trình duyệt.')
+  await ensureChain(injected)
+  return { account: from, wallet: createWalletClient({ account: from, chain, transport: custom(injected) }) }
 }
 
 type Call = { to: keyof typeof addresses; fn: string; args?: readonly unknown[] }
 
-/** Simulates, sends and waits for one transaction from a demo account. */
-export async function send(from: Address, call: Call): Promise<void> {
-  const demo = demoAccounts.find((a) => a.address === from)
-  if (!demo) throw new Error('Không tìm thấy tài khoản')
-  const wallet = createWalletClient({ account: demo.account, chain, transport })
+/** Simulates, sends and waits for one transaction. Returns its receipt. */
+export async function send(from: Address, call: Call): Promise<TransactionReceipt> {
   try {
+    const { account, wallet } = await signer(from)
     const { request } = await publicClient.simulateContract({
-      account: demo.account,
+      account,
       address: addresses[call.to],
       abi: abis[call.to],
       functionName: call.fn,
       args: call.args ?? [],
     })
-    const hash = await wallet.writeContract(request)
+    const hash = await wallet.writeContract(request as never)
     const receipt = await publicClient.waitForTransactionReceipt({ hash })
     if (receipt.status !== 'success') throw new Error('Giao dịch bị revert')
+    return receipt
   } catch (error) {
     throw new Error(explain(error))
   }
@@ -131,21 +237,28 @@ function explain(error: unknown): string {
       const name = reverted.data?.errorName ?? ''
       return ERRORS[name] ?? `Hợp đồng từ chối: ${name || reverted.shortMessage}`
     }
-    return error.shortMessage
+    return /user rejected|denied/i.test(error.shortMessage) ? 'Bạn đã từ chối trong ví.' : error.shortMessage
   }
-  return error instanceof Error ? error.message : String(error)
+  if ((error as { code?: number })?.code === 4001) return 'Bạn đã từ chối trong ví.'
+  return error instanceof Error ? error.message : String((error as { message?: string })?.message ?? error)
 }
 
-/** A Judge's salt for one case, kept in this browser so the vote can be revealed later. */
-export function voteSecret(caseId: bigint, judge: Address) {
-  const key = `ft:vote:${addresses.court}:${caseId}:${judge}`
-  return {
-    load(): { vote: number; salt: Hex } | null {
-      const raw = localStorage.getItem(key)
-      return raw ? JSON.parse(raw) : null
-    },
-    save(vote: number, salt: Hex) {
-      localStorage.setItem(key, JSON.stringify({ vote, salt }))
-    },
+/**
+ * A Judge's salt for one case, derived from a signature over a fixed message. Nothing is
+ * stored: the same wallet reproduces the same salt on any device, so a cleared browser cannot
+ * cost a Judge their bond. Wallets that sign non-deterministically (some smart-contract
+ * wallets) cannot be used to judge.
+ */
+export async function voteSalt(caseId: bigint, judge: Address): Promise<Hex> {
+  const message = [
+    'FundTogether: khóa bí mật cho phiếu của tôi.',
+    'Chỉ ký thông điệp này trên trang FundTogether; ai có chữ ký này sẽ đọc được phiếu kín của bạn.',
+    `Chain ${chain.id} · tòa ${addresses.court} · vụ xét ${caseId}`,
+  ].join('\n')
+  try {
+    const { account, wallet } = await signer(judge)
+    return keccak256(await wallet.signMessage({ account, message }))
+  } catch (error) {
+    throw new Error(explain(error))
   }
 }

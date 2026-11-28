@@ -73,7 +73,10 @@ if (deploy.status !== 0) {
 const generated = join(root, 'app', 'src', 'generated')
 mkdirSync(generated, { recursive: true })
 const deployment = JSON.parse(readFileSync(join(root, 'contracts', 'deployments', 'local.json'), 'utf8'))
-writeFileSync(join(generated, 'deployment.json'), JSON.stringify({ ...deployment, rpcUrl }, null, 2))
+writeFileSync(
+  join(generated, 'deployment.json'),
+  JSON.stringify({ ...deployment, rpcUrl, local: true, chainName: 'Chain local', tokenSymbol: 'mUSDC' }, null, 2),
+)
 const abi = {}
 for (const name of ['CampaignEscrow', 'JudgeCourt', 'MockUSDC']) {
   const artifact = join(root, 'contracts', 'out', `${name}.sol`, `${name}.json`)

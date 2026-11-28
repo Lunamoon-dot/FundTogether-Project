@@ -472,6 +472,17 @@ contract ProtocolTest is Base {
     // ------------------------------------------------------- 4.6 authority
 
     /// Rules 20, 21.
+    function test_textBlocks_recordWhereTermsAndEvidenceWereLogged() public {
+        vm.roll(100);
+        uint256 id = _createFunded();
+        vm.roll(250);
+        _submit(id);
+        uint64[] memory blocks = escrow.textBlocks(id);
+        assertEq(blocks.length, 2);
+        assertEq(blocks[0], 100);
+        assertEq(blocks[1], 250);
+    }
+
     function test_onlyRolesCanAct() public {
         uint256 id = _createFunded();
 

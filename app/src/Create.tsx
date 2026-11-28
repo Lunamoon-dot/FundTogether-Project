@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { decodeEventLog } from 'viem'
 import type { Ctx } from './App'
-import { abis, addresses, publicClient, send } from './chain'
+import { SYMBOL, abis, addresses, send } from './chain'
 import { parseUsdc, usdc } from './data'
 
 type Row = { title: string; budget: string; days: string; criteria: string }
@@ -35,7 +35,7 @@ export function CreateCampaign({ ctx }: { ctx: Ctx }) {
     if (!row.title.trim()) problems.push(`Milestone ${i + 1} cần có tên.`)
     if (!row.criteria.trim()) problems.push(`Milestone ${i + 1} cần ít nhất một tiêu chí nghiệm thu.`)
     if ((budgets[i] ?? 0n) <= 6n * judgeFee) {
-      problems.push(`Ngân sách milestone ${i + 1} phải lớn hơn 6 lần phí Judge (${usdc(6n * judgeFee)} mUSDC).`)
+      problems.push(`Ngân sách milestone ${i + 1} phải lớn hơn 6 lần phí Judge (${usdc(6n * judgeFee)} ${SYMBOL}).`)
     }
     if (!(Number(row.days) > 0)) problems.push(`Milestone ${i + 1} cần thời hạn nộp lớn hơn 0 ngày.`)
   })
@@ -56,10 +56,13 @@ export function CreateCampaign({ ctx }: { ctx: Ctx }) {
       })
       const deadline = snap.now + BigInt(Math.round(Number(fundingDays) * 86400))
       const windows = rows.map((row) => BigInt(Math.round(Number(row.days) * 86400)))
-      const before = await publicClient.getBlockNumber()
-      await send(me, { to: 'escrow', fn: 'createCampaign', args: [goal, deadline, judgeFee, budgets, windows, terms] })
-      const logs = await publicClient.getLogs({ address: addresses.escrow, fromBlock: before + 1n })
-      for (const log of logs) {
+      const receipt = await send(me, {
+        to: 'escrow',
+        fn: 'createCampaign',
+        args: [goal, deadline, judgeFee, budgets, windows, terms],
+      })
+      for (const log of receipt.logs) {
+        if (log.address.toLowerCase() !== addresses.escrow.toLowerCase()) continue
         const event = decodeEventLog({ abi: abis.escrow, data: log.data, topics: log.topics }) as any
         if (event.eventName === 'CampaignCreated') go({ name: 'campaign', id: event.args.campaignId })
       }
@@ -95,7 +98,7 @@ export function CreateCampaign({ ctx }: { ctx: Ctx }) {
             <input className="narrow" inputMode="decimal" value={fundingDays} onChange={(e) => setFundingDays(e.target.value)} />
           </label>
           <label>
-            Phí cho mỗi Judge (mUSDC)
+            Phí cho mỗi Judge ({SYMBOL})
             <input className="narrow" inputMode="decimal" value={fee} onChange={(e) => setFee(e.target.value)} />
           </label>
         </div>
@@ -122,7 +125,7 @@ export function CreateCampaign({ ctx }: { ctx: Ctx }) {
               <input value={row.title} onChange={(e) => update(index, { title: e.target.value })} />
             </label>
             <label>
-              Ngân sách (mUSDC)
+              Ngân sách ({SYMBOL})
               <input className="narrow" inputMode="decimal" value={row.budget} onChange={(e) => update(index, { budget: e.target.value })} />
             </label>
             <label>
@@ -152,8 +155,8 @@ export function CreateCampaign({ ctx }: { ctx: Ctx }) {
 
       <section className="panel">
         <p>
-          Goal: <b>{usdc(goal)} mUSDC</b> (tổng ngân sách các milestone). Mỗi lần tòa ra phán quyết, tối đa{' '}
-          {usdc(3n * judgeFee)} mUSDC phí Judge được trừ vào ngân sách của milestone đó.
+          Goal: <b>{usdc(goal)} {SYMBOL}</b> (tổng ngân sách các milestone). Mỗi lần tòa ra phán quyết, tối đa{' '}
+          {usdc(3n * judgeFee)} {SYMBOL} phí Judge được trừ vào ngân sách của milestone đó.
         </p>
         {problems.length > 0 && (
           <ul className="problems">

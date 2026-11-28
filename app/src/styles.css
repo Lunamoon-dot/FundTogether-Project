@@ -465,3 +465,15 @@ label.grow {
 .panel > h2:first-child {
   margin-top: 0;
 }
+
+.wallet {
+  font-variant-numeric: tabular-nums;
+  padding: 6px 10px;
+  border: 1px solid #d0d7de;
+  border-radius: 8px;
+  background: #fff;
+}
+
+.devbar a {
+  color: inherit;
+}

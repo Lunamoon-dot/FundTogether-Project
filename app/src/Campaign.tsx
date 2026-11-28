@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { StateBadge, type Ctx } from './App'
-import { ensureAllowance, labelOf, send } from './chain'
+import { SYMBOL, ensureAllowance, labelOf, send } from './chain'
 import {
   CampaignState,
   CaseState,
@@ -71,7 +71,7 @@ export function CampaignDetail({ ctx, campaign }: { ctx: Ctx; campaign: Campaign
         <div className="stats">
           <div>
             <b>{usdc(campaign.raised)}</b>
-            <span>đã góp trên {usdc(campaign.goal)} mUSDC</span>
+            <span>đã góp trên {usdc(campaign.goal)} {SYMBOL}</span>
           </div>
           <div>
             <b>{usdc(campaign.creatorCredited)}</b>
@@ -97,7 +97,7 @@ export function CampaignDetail({ ctx, campaign }: { ctx: Ctx; campaign: Campaign
           <div className="row">
             <input
               inputMode="decimal"
-              placeholder={`Số mUSDC (còn thiếu ${usdc(missing)})`}
+              placeholder={`Số ${SYMBOL} (còn thiếu ${usdc(missing)})`}
               value={amount}
               onChange={(e) => setAmount(e.target.value)}
             />
@@ -113,7 +113,7 @@ export function CampaignDetail({ ctx, campaign }: { ctx: Ctx; campaign: Campaign
         {campaign.state === CampaignState.REFUNDING && (
           <div className="callout red">
             <b>Campaign kết thúc và hoàn tiền.</b> Lý do: {END_REASONS[campaign.endReason]}. Quỹ hoàn:{' '}
-            {usdc(campaign.refundPool)} mUSDC.
+            {usdc(campaign.refundPool)} {SYMBOL}.
             {campaign.myContribution > 0n && (
               <div className="row">
                 {campaign.myRefundClaimed ? (
@@ -126,7 +126,7 @@ export function CampaignDetail({ ctx, campaign }: { ctx: Ctx; campaign: Campaign
                       run(() => send(me, { to: 'escrow', fn: 'claimRefund', args: [campaign.id] }), 'Đã nhận tiền hoàn.')
                     }
                   >
-                    Nhận lại {usdc(myRefund)} mUSDC
+                    Nhận lại {usdc(myRefund)} {SYMBOL}
                   </button>
                 )}
               </div>
@@ -148,7 +148,7 @@ export function CampaignDetail({ ctx, campaign }: { ctx: Ctx; campaign: Campaign
                 run(() => send(me, { to: 'escrow', fn: 'withdrawCreator', args: [campaign.id] }), 'Đã rút về ví.')
               }
             >
-              Rút {usdc(owedToCreator)} mUSDC đã được nghiệm thu
+              Rút {usdc(owedToCreator)} {SYMBOL} đã được nghiệm thu
             </button>
           </div>
         )}
@@ -204,7 +204,7 @@ function MilestoneCard({ ctx, campaign, index }: { ctx: Ctx; campaign: Campaign;
         <span className={`badge ${status[1]}`}>{status[0]}</span>
       </div>
       <p className="muted">
-        Ngân sách {usdc(milestone.budget)} mUSDC
+        Ngân sách {usdc(milestone.budget)} {SYMBOL}
         {milestone.fees > 0n && <> · phí Judge đã phát sinh {usdc(milestone.fees)}</>}
         {awaiting && <> · hạn nộp: {timeLeft(snap.now, milestone.deadline)}</>}
       </p>

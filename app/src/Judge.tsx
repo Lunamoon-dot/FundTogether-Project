@@ -1,7 +1,6 @@
-import { toHex } from 'viem'
 import type { Ctx } from './App'
 import { CaseBox, Criteria, EvidenceView } from './Campaign'
-import { abis, addresses, ensureAllowance, labelOf, publicClient, send, voteSecret } from './chain'
+import { SYMBOL, abis, addresses, ensureAllowance, labelOf, publicClient, send, voteSalt } from './chain'
 import { CaseState, Vote, timeLeft, usdc, type Case } from './data'
 
 export function JudgePanel({ ctx }: { ctx: Ctx }) {
@@ -26,11 +25,11 @@ export function JudgePanel({ ctx }: { ctx: Ctx }) {
           </div>
           <div>
             <b>{usdc(snap.judgeBond)}</b>
-            <span>mUSDC tiền cọc mỗi Judge</span>
+            <span>{SYMBOL} tiền cọc mỗi Judge</span>
           </div>
           <div>
             <b>{usdc(snap.me.courtBalance)}</b>
-            <span>mUSDC bạn có thể rút</span>
+            <span>{SYMBOL} bạn có thể rút</span>
           </div>
         </div>
         <p>
@@ -43,7 +42,7 @@ export function JudgePanel({ ctx }: { ctx: Ctx }) {
         <div className="row">
           {!snap.me.inPool && !seat && (
             <button className="primary" disabled={busy} onClick={join}>
-              Vào pool (cọc {usdc(snap.judgeBond)} mUSDC)
+              Vào pool (cọc {usdc(snap.judgeBond)} {SYMBOL})
             </button>
           )}
           {snap.me.inPool && (
@@ -53,7 +52,7 @@ export function JudgePanel({ ctx }: { ctx: Ctx }) {
           )}
           {snap.me.courtBalance > 0n && (
             <button disabled={busy} onClick={() => run(() => send(me, { to: 'court', fn: 'withdraw' }), 'Đã rút về ví.')}>
-              Rút {usdc(snap.me.courtBalance)} mUSDC
+              Rút {usdc(snap.me.courtBalance)} {SYMBOL}
             </button>
           )}
         </div>
@@ -92,26 +91,31 @@ function Seat({ ctx, c }: { ctx: Ctx; c: Case }) {
   const committed = BigInt(c.commitments[mySeat]) !== 0n
   const revealed = c.votes[mySeat] !== Vote.NONE
   const revealOpen = c.commits === 3 || snap.now >= c.commitDeadline
-  const secret = voteSecret(c.id, me)
+  const hashVote = (vote: number, salt: `0x${string}`) =>
+    publicClient.readContract({
+      address: addresses.court,
+      abi: abis.court,
+      functionName: 'hashVote',
+      args: [c.id, me, vote, salt],
+    })
 
   const commit = (vote: number) =>
     run(async () => {
-      const salt = toHex(crypto.getRandomValues(new Uint8Array(32)))
-      const commitment = await publicClient.readContract({
-        address: addresses.court,
-        abi: abis.court,
-        functionName: 'hashVote',
-        args: [c.id, me, vote, salt],
-      })
-      secret.save(vote, salt)
-      await send(me, { to: 'court', fn: 'commit', args: [c.id, commitment] })
+      const salt = await voteSalt(c.id, me)
+      await send(me, { to: 'court', fn: 'commit', args: [c.id, await hashVote(vote, salt)] })
     }, 'Đã commit. Phiếu của bạn được giữ kín cho tới lúc reveal.')
 
+  // The vote is not stored anywhere: it is whichever choice reproduces the commitment.
   const reveal = () =>
     run(async () => {
-      const saved = secret.load()
-      if (!saved) throw new Error('Trình duyệt này không còn giữ salt của phiếu, nên không reveal được.')
-      await send(me, { to: 'court', fn: 'reveal', args: [c.id, saved.vote, saved.salt] })
+      const salt = await voteSalt(c.id, me)
+      for (const vote of [Vote.PASS, Vote.FAIL]) {
+        if ((await hashVote(vote, salt)) === c.commitments[mySeat]) {
+          await send(me, { to: 'court', fn: 'reveal', args: [c.id, vote, salt] })
+          return
+        }
+      }
+      throw new Error('Chữ ký của ví này không tái tạo được phiếu đã commit. Hãy dùng đúng ví đã commit.')
     }, 'Đã reveal.')
 
   return (
@@ -119,7 +123,7 @@ function Seat({ ctx, c }: { ctx: Ctx; c: Case }) {
       <h2>Vụ xét của bạn</h2>
       <p>
         <a href={`#c/${campaign.id}`}>{campaign.terms.title}</a> · milestone {index + 1}
-        {info && `: ${info.title}`} · phí {usdc(c.fee)} mUSDC nếu tòa ra được phán quyết
+        {info && `: ${info.title}`} · phí {usdc(c.fee)} {SYMBOL} nếu tòa ra được phán quyết
       </p>
       <p>Mở từng đường dẫn trong bằng chứng và đối chiếu với từng tiêu chí. PASS khi mọi tiêu chí đều đạt.</p>
       <Criteria items={info?.criteria ?? []} />
@@ -149,7 +153,7 @@ function Seat({ ctx, c }: { ctx: Ctx; c: Case }) {
       {committed && !revealed && revealOpen && snap.now < c.revealDeadline && (
         <div className="row">
           <button className="primary" disabled={busy} onClick={reveal}>
-            Reveal phiếu {secret.load()?.vote === Vote.FAIL ? 'FAIL' : 'PASS'}
+            Reveal phiếu của tôi
           </button>
           <span className="muted">Hạn reveal: {timeLeft(snap.now, c.revealDeadline)}</span>
         </div>

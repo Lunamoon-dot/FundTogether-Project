@@ -126,6 +126,9 @@ Vụ xét:     DRAWING ──draw──▶ SEATED ──settle──▶ CLOSED (
 
 Hợp đồng không kiểm tra nội dung các chuỗi này; giao diện và Judge dựa vào chúng.
 
+Các chuỗi chỉ nằm trong event. `textBlocks(campaignId)` trả về số block của event tạo campaign
+và của từng lần nộp bằng chứng, để đọc lại mà không phải quét chain.
+
 Mô tả campaign:
 
 ```json
@@ -164,7 +167,9 @@ Bằng chứng là công khai. v1.0 không hỗ trợ bằng chứng riêng tư.
 - Tạo ví mới gần như miễn phí, nên một bên có thể chiếm nhiều chỗ trong pool. Chọn ngẫu nhiên
   đều không chống được điều đó. Creator chỉ bị loại theo ví đã dùng để tạo campaign và để góp.
 - Nguồn ngẫu nhiên là `prevrandao` và `blockhash`; người gọi `draw` chọn được thời điểm gọi.
-  Chỉ phù hợp chain local.
+  Chỉ phù hợp chain local. **Trên Arc `prevrandao` luôn bằng 0** (đã kiểm trên testnet), nên ai
+  cũng tính trước được kết quả bốc ở từng block và chỉ gọi `draw` khi có lợi. Phải thay cách
+  bốc trước khi có tiền thật.
 - Hash chứng minh chuỗi bằng chứng không đổi; không chứng minh nội dung đúng, và không bảo đảm
   đường dẫn trong đó còn sống.
 - Ba Judge thông đồng không reveal thì cả ba mất cọc nhưng tòa vô hiệu; hai lần như vậy làm
