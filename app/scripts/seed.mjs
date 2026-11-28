@@ -103,6 +103,19 @@ async function rule(id, caseId, votes) {
   await tx(0, 'escrow', 'settle', [id])
 }
 
+const deployed = await client.getCode({ address: deployment.escrow }).catch(() => null)
+if (!deployed || deployed === '0x') {
+  console.error(
+    'Chưa thấy hợp đồng trên chain tại ' + deployment.rpcUrl + '.\n' +
+      'Hãy chạy `npm run dev` ở terminal khác và đợi tới dòng "[3/3] Khởi động giao diện web…" rồi chạy lại lệnh này.',
+  )
+  process.exit(1)
+}
+if ((await read('escrow', 'campaignCount')) > 0n) {
+  console.error('Chain này đã có campaign. Dữ liệu mẫu chỉ nạp vào chain mới: dừng `npm run dev` rồi chạy lại nó.')
+  process.exit(1)
+}
+
 const expect = (condition, message) => {
   if (!condition) throw new Error(`Seed check failed: ${message}`)
 }
