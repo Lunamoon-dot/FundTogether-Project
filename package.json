@@ -1,0 +1,11 @@
+{
+  "name": "fundtogether",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node dev/start.mjs",
+    "chain": "node dev/start.mjs --no-app",
+    "seed": "node app/scripts/seed.mjs",
+    "test": "node dev/test.mjs"
+  }
+}

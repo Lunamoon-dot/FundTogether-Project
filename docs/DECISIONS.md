@@ -15,3 +15,4 @@ ngoài phạm vi.
 | 8 | 28/11/2026 | v1.0 không có server, database, indexer. Mô tả và bằng chứng là chuỗi JSON trong event, hợp đồng lưu hash. | Bằng chứng công khai thì không cần kho tệp riêng tư; chain local đủ để giao diện đọc trực tiếp. |
 | 9 | 28/11/2026 | `settle(campaignId)` là điểm duy nhất chốt vụ xét và áp kết quả vào campaign. | Loại bỏ bước đồng bộ giữa hai hợp đồng, nơi phát sinh cả hai lỗi treo của bản cũ. |
 | 10 | 28/11/2026 | Hồ sơ Maintainer, perks, season, pool Judge theo chuyên môn, kháng cáo: ngoài phạm vi v1.0. | Chỉ xét lại sau khi lõi chạy và có số liệu. |
+| 11 | 28/11/2026 | Giao diện demo dùng 10 tài khoản thử nghiệm của Anvil, chọn bằng danh sách thả xuống; không cần tiện ích ví. | Một người đóng được mọi vai trên một máy, hợp với phiên thử nghiệm có hướng dẫn. Kết nối ví thật chỉ thêm khi rời chain local. |

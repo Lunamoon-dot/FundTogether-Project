@@ -13,19 +13,24 @@ milestone, sau khi một tòa 3 Judge chọn ngẫu nhiên bỏ phiếu PASS cho
 | --- | --- | --- |
 | G0 | SPEC v1.0 và nhật ký quyết định | Xong |
 | G1 | Hai hợp đồng lõi, test theo từng luật, invariant test | Xong |
-| G2 | Giao diện web đọc thẳng từ chain, một lệnh khởi động | Chưa bắt đầu |
+| G2 | Giao diện web đọc thẳng từ chain, một lệnh khởi động | Xong (chưa bấm thử từng nút trong trình duyệt) |
 | G3 | Mô hình giải tích, mô phỏng, đo gas | Chưa bắt đầu |
 | G4 | Thử nghiệm với người thật | Chưa bắt đầu |
 
-## Chạy test
+## Chạy
 
-Cần Foundry. Trên Windows, Foundry chạy trong WSL:
+Cần Node 20+ và Foundry. Trên Windows, Foundry chạy trong WSL (mặc định distro `Ubuntu-24.04`;
+đổi bằng biến môi trường `FT_WSL_DISTRO`).
 
 ```bash
 git submodule update --init
-cd contracts
-forge test
+npm run dev      # Anvil + triển khai hợp đồng + giao diện tại http://localhost:5173
+npm run seed     # (terminal khác) nạp ba campaign mẫu ở ba trạng thái
+npm test         # forge test
 ```
+
+Giao diện dùng 10 tài khoản thử nghiệm công khai của Anvil: chọn vai ở góc trên bên phải.
+Thanh màu tối cho phép tua thời gian của chain để vượt qua các hạn chót.
 
 ## Cấu trúc
 
@@ -33,4 +38,8 @@ forge test
 docs/        SPEC.md · DECISIONS.md · RESEARCH.md
 contracts/   src/CampaignEscrow.sol · src/JudgeCourt.sol · src/MockUSDC.sol
              test/Protocol.t.sol (một test cho mỗi luật) · test/Invariant.t.sol
+             script/Deploy.s.sol
+app/         React + viem; đọc trạng thái và event thẳng từ chain
+             scripts/seed.mjs (kịch bản đầu-cuối, cũng là dữ liệu mẫu)
+dev/         start.mjs (một lệnh khởi động) · test.mjs
 ```

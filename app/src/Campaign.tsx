@@ -1,0 +1,373 @@
+import { useState } from 'react'
+import { StateBadge, type Ctx } from './App'
+import { ensureAllowance, labelOf, send } from './chain'
+import {
+  CampaignState,
+  CaseState,
+  END_REASONS,
+  MilestoneState,
+  Outcome,
+  Vote,
+  canSettle,
+  parseUsdc,
+  timeLeft,
+  usdc,
+  type Campaign,
+  type Case,
+  type Evidence,
+  type EvidenceItem,
+} from './data'
+
+const EVIDENCE_TYPES = ['GIT_COMMIT', 'GIT_TAG', 'RELEASE_ARTIFACT', 'DOCUMENT', 'MEDIA', 'DATASET', 'URL']
+
+export function CampaignDetail({ ctx, campaign }: { ctx: Ctx; campaign: Campaign }) {
+  const { snap, me, busy, run } = ctx
+  const isCreator = campaign.creator === me
+  const missing = campaign.goal - campaign.raised
+  const fundingOpen = campaign.state === CampaignState.FUNDING && snap.now < campaign.fundingDeadline
+  const [amount, setAmount] = useState('')
+  const owedToCreator = campaign.creatorCredited - campaign.creatorWithdrawn
+  const myRefund =
+    campaign.state === CampaignState.REFUNDING && campaign.raised > 0n
+      ? (campaign.myContribution * campaign.refundPool) / campaign.raised
+      : 0n
+
+  const contribute = () =>
+    run(async () => {
+      const value = parseUsdc(amount)
+      await ensureAllowance(me, 'escrow', value)
+      await send(me, { to: 'escrow', fn: 'contribute', args: [campaign.id, value] })
+      setAmount('')
+    }, 'Đã góp vào escrow.')
+
+  return (
+    <>
+      <a className="back" href="#">
+        ← Tất cả campaign
+      </a>
+      <div className="titlerow">
+        <h1>{campaign.terms.title}</h1>
+        <StateBadge campaign={campaign} />
+      </div>
+      <p className="muted">
+        #{String(campaign.id)} · {campaign.terms.category} · tạo bởi {labelOf(campaign.creator)}
+        {isCreator && ' (bạn)'}
+      </p>
+      {campaign.terms.summary && <p className="summary">{campaign.terms.summary}</p>}
+      {campaign.terms.links.length > 0 && (
+        <p>
+          {campaign.terms.links.map((link) => (
+            <a key={link} className="extlink" href={link} target="_blank" rel="noreferrer">
+              {link}
+            </a>
+          ))}
+        </p>
+      )}
+
+      <section className="panel">
+        <div className="bar big">
+          <i style={{ width: `${Number((campaign.raised * 100n) / campaign.goal)}%` }} />
+        </div>
+        <div className="stats">
+          <div>
+            <b>{usdc(campaign.raised)}</b>
+            <span>đã góp trên {usdc(campaign.goal)} mUSDC</span>
+          </div>
+          <div>
+            <b>{usdc(campaign.creatorCredited)}</b>
+            <span>đã chi cho creator</span>
+          </div>
+          <div>
+            <b>{usdc(campaign.judgePaid)}</b>
+            <span>phí Judge ({usdc(campaign.judgeFee)} mỗi Judge)</span>
+          </div>
+          <div>
+            <b>{usdc(campaign.myContribution)}</b>
+            <span>bạn đã góp</span>
+          </div>
+        </div>
+
+        {campaign.state === CampaignState.FUNDING && (
+          <p className="muted">
+            Hạn gọi vốn: {timeLeft(snap.now, campaign.fundingDeadline)}. Phải đủ goal thì campaign mới bắt đầu;
+            không đủ thì mọi người nhận lại 100%.
+          </p>
+        )}
+        {fundingOpen && (
+          <div className="row">
+            <input
+              inputMode="decimal"
+              placeholder={`Số mUSDC (còn thiếu ${usdc(missing)})`}
+              value={amount}
+              onChange={(e) => setAmount(e.target.value)}
+            />
+            <button className="primary" disabled={busy || !amount} onClick={contribute}>
+              Góp
+            </button>
+            <button disabled={busy} onClick={() => setAmount(String(Number(missing) / 1e6))}>
+              Góp đủ phần còn thiếu
+            </button>
+          </div>
+        )}
+
+        {campaign.state === CampaignState.REFUNDING && (
+          <div className="callout red">
+            <b>Campaign kết thúc và hoàn tiền.</b> Lý do: {END_REASONS[campaign.endReason]}. Quỹ hoàn:{' '}
+            {usdc(campaign.refundPool)} mUSDC.
+            {campaign.myContribution > 0n && (
+              <div className="row">
+                {campaign.myRefundClaimed ? (
+                  <span>Bạn đã nhận phần hoàn của mình.</span>
+                ) : (
+                  <button
+                    className="primary"
+                    disabled={busy}
+                    onClick={() =>
+                      run(() => send(me, { to: 'escrow', fn: 'claimRefund', args: [campaign.id] }), 'Đã nhận tiền hoàn.')
+                    }
+                  >
+                    Nhận lại {usdc(myRefund)} mUSDC
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+        {campaign.state === CampaignState.COMPLETED && (
+          <div className="callout green">
+            <b>Mọi milestone đã được nghiệm thu.</b>
+          </div>
+        )}
+
+        {isCreator && owedToCreator > 0n && (
+          <div className="row">
+            <button
+              className="primary"
+              disabled={busy}
+              onClick={() =>
+                run(() => send(me, { to: 'escrow', fn: 'withdrawCreator', args: [campaign.id] }), 'Đã rút về ví.')
+              }
+            >
+              Rút {usdc(owedToCreator)} mUSDC đã được nghiệm thu
+            </button>
+          </div>
+        )}
+
+        {canSettle(campaign, snap.cases, snap.now) && (
+          <div className="callout amber">
+            Đã tới lúc chốt bước tiếp theo (hết hạn, hoặc tòa đã xong). Ai cũng bấm được.
+            <div className="row">
+              <button
+                className="primary"
+                disabled={busy}
+                onClick={() => run(() => send(me, { to: 'escrow', fn: 'settle', args: [campaign.id] }), 'Đã chốt.')}
+              >
+                Chốt
+              </button>
+            </div>
+          </div>
+        )}
+      </section>
+
+      <h2>Milestone</h2>
+      {campaign.milestones.map((_, index) => (
+        <MilestoneCard key={index} ctx={ctx} campaign={campaign} index={index} />
+      ))}
+      <p className="muted small">Số liệu đọc trực tiếp từ hợp đồng trên chain; trang tự cập nhật theo từng block.</p>
+    </>
+  )
+}
+
+function MilestoneCard({ ctx, campaign, index }: { ctx: Ctx; campaign: Campaign; index: number }) {
+  const { snap, me } = ctx
+  const milestone = campaign.milestones[index]
+  const info = campaign.terms.milestones[index]
+  const isCurrent = campaign.state === CampaignState.ACTIVE && campaign.current === index
+  const cases = snap.cases.filter((c) => c.campaignId === campaign.id && Number(c.milestoneId) === index)
+  const submissions = campaign.submissions.filter((s) => s.milestoneId === index)
+  const awaiting = isCurrent && milestone.state === MilestoneState.AWAITING
+  const status =
+    milestone.state === MilestoneState.PAID
+      ? ['Đã nghiệm thu', 'green']
+      : !isCurrent
+        ? [campaign.state === CampaignState.REFUNDING ? 'Đã dừng' : 'Chưa tới lượt', 'gray']
+        : milestone.state === MilestoneState.IN_REVIEW
+          ? ['Tòa đang xét', 'amber']
+          : [milestone.submissions === 0 ? 'Chờ nộp bằng chứng' : 'Bị FAIL — chờ nộp lại', 'blue']
+
+  return (
+    <section className={`panel milestone ${isCurrent ? 'current' : ''}`}>
+      <div className="titlerow">
+        <h3>
+          {index + 1}. {info?.title ?? 'Milestone'}
+        </h3>
+        <span className={`badge ${status[1]}`}>{status[0]}</span>
+      </div>
+      <p className="muted">
+        Ngân sách {usdc(milestone.budget)} mUSDC
+        {milestone.fees > 0n && <> · phí Judge đã phát sinh {usdc(milestone.fees)}</>}
+        {awaiting && <> · hạn nộp: {timeLeft(snap.now, milestone.deadline)}</>}
+      </p>
+      <Criteria items={info?.criteria ?? []} />
+
+      {submissions.map((submission) => (
+        <div key={submission.submission} className="submission">
+          <h4>{submission.submission === 1 ? 'Bằng chứng' : 'Bằng chứng nộp lại'}</h4>
+          <EvidenceView evidence={submission.evidence} />
+        </div>
+      ))}
+      {cases.map((c) => (
+        <CaseBox key={String(c.id)} ctx={ctx} c={c} />
+      ))}
+      {awaiting && campaign.creator === me && snap.now < milestone.deadline && (
+        <EvidenceForm ctx={ctx} campaign={campaign} />
+      )}
+    </section>
+  )
+}
+
+export function Criteria({ items }: { items: string[] }) {
+  if (items.length === 0) return null
+  return (
+    <div className="criteria">
+      <h4>Tiêu chí nghiệm thu</h4>
+      <ul>
+        {items.map((item, i) => (
+          <li key={i}>{item}</li>
+        ))}
+      </ul>
+    </div>
+  )
+}
+
+export function EvidenceView({ evidence }: { evidence: Evidence }) {
+  return (
+    <div className="evidence">
+      {evidence.note && <p>{evidence.note}</p>}
+      <ul>
+        {evidence.items.map((item, i) => (
+          <li key={i}>
+            <span className="tag">{item.type}</span>{' '}
+            <a href={item.url} target="_blank" rel="noreferrer">
+              {item.url}
+            </a>
+            {item.ref && <code> {item.ref}</code>}
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}
+
+const OUTCOMES = ['', 'PASS', 'FAIL', 'Vô hiệu']
+
+/** One court: who sits, what they have done, and what happens next. */
+export function CaseBox({ ctx, c }: { ctx: Ctx; c: Case }) {
+  const { snap, me, busy, run } = ctx
+  const seated = c.state !== CaseState.DRAWING && c.judges.some((j) => j !== '0x0000000000000000000000000000000000000000')
+  let headline: string
+  if (c.state === CaseState.DRAWING) {
+    headline = snap.now < c.drawDeadline ? `Chờ bốc tòa · ${timeLeft(snap.now, c.drawDeadline)}` : 'Quá hạn bốc tòa'
+  } else if (c.state === CaseState.SEATED) {
+    const revealOpen = c.commits === 3 || snap.now >= c.commitDeadline
+    headline = !revealOpen
+      ? `Đang commit (${c.commits}/3) · ${timeLeft(snap.now, c.commitDeadline)}`
+      : `Đang reveal (${c.reveals}/3) · ${timeLeft(snap.now, c.revealDeadline)}`
+  } else {
+    headline = `Kết quả: ${OUTCOMES[c.outcome]}`
+  }
+  const tone = c.state !== CaseState.CLOSED ? 'amber' : c.outcome === Outcome.PASS ? 'green' : c.outcome === Outcome.FAIL ? 'red' : 'gray'
+
+  return (
+    <div className="case">
+      <div className="titlerow">
+        <h4>
+          Tòa #{String(c.id)}
+          {c.excludedCaseId > 0n && <span className="muted"> · bốc lại sau tòa #{String(c.excludedCaseId)}</span>}
+        </h4>
+        <span className={`badge ${tone}`}>{headline}</span>
+      </div>
+      {seated && (
+        <ul className="seats">
+          {c.judges.map((judge, seat) => {
+            const vote = c.votes[seat]
+            const committed = BigInt(c.commitments[seat]) !== 0n
+            const text =
+              vote !== Vote.NONE
+                ? `đã reveal: ${vote === Vote.PASS ? 'PASS' : 'FAIL'}`
+                : c.state === CaseState.CLOSED
+                  ? 'vắng mặt — mất tiền cọc'
+                  : committed
+                    ? 'đã commit'
+                    : 'chưa commit'
+            return (
+              <li key={judge}>
+                <b>{labelOf(judge)}</b>
+                {judge === me && ' (bạn)'} — {text}
+              </li>
+            )
+          })}
+        </ul>
+      )}
+      {c.state === CaseState.DRAWING && snap.now < c.drawDeadline && (
+        <div className="row">
+          <button
+            disabled={busy}
+            onClick={() => run(() => send(me, { to: 'court', fn: 'draw', args: [c.id] }), 'Đã lập tòa 3 Judge.')}
+          >
+            Bốc tòa
+          </button>
+          <span className="muted">Ai cũng bấm được. Pool hiện có {snap.pool.length} Judge.</span>
+        </div>
+      )}
+    </div>
+  )
+}
+
+function EvidenceForm({ ctx, campaign }: { ctx: Ctx; campaign: Campaign }) {
+  const { me, busy, run } = ctx
+  const [note, setNote] = useState('')
+  const [items, setItems] = useState<EvidenceItem[]>([{ type: 'URL', url: '', ref: '' }])
+  const update = (index: number, patch: Partial<EvidenceItem>) =>
+    setItems(items.map((item, i) => (i === index ? { ...item, ...patch } : item)))
+  const filled = items.filter((item) => item.url.trim())
+
+  const submit = () =>
+    run(async () => {
+      const evidence = JSON.stringify({ version: 1, note: note.trim(), items: filled })
+      await send(me, { to: 'escrow', fn: 'submitEvidence', args: [campaign.id, evidence] })
+    }, 'Đã nộp bằng chứng. Vụ xét đã mở, chờ bốc tòa.')
+
+  return (
+    <div className="form">
+      <h4>Nộp bằng chứng</h4>
+      <p className="muted small">
+        Bằng chứng là công khai và không sửa được sau khi nộp. Hãy đưa đường dẫn mà Judge mở được để đối chiếu với
+        từng tiêu chí.
+      </p>
+      <textarea placeholder="Ghi chú cho Judge" value={note} onChange={(e) => setNote(e.target.value)} />
+      {items.map((item, index) => (
+        <div key={index} className="row">
+          <select value={item.type} onChange={(e) => update(index, { type: e.target.value })}>
+            {EVIDENCE_TYPES.map((type) => (
+              <option key={type}>{type}</option>
+            ))}
+          </select>
+          <input placeholder="https://…" value={item.url} onChange={(e) => update(index, { url: e.target.value })} />
+          <input
+            className="narrow"
+            placeholder="commit / tag"
+            value={item.ref}
+            onChange={(e) => update(index, { ref: e.target.value })}
+          />
+        </div>
+      ))}
+      <div className="row">
+        <button onClick={() => setItems([...items, { type: 'URL', url: '', ref: '' }])}>Thêm mục</button>
+        <button className="primary" disabled={busy || filled.length === 0} onClick={submit}>
+          Nộp bằng chứng
+        </button>
+      </div>
+    </div>
+  )
+}
