@@ -1,0 +1,17 @@
+# Nhật ký quyết định
+
+Một dòng cho mỗi quyết định. Không có trạng thái "chờ duyệt": điều gì chưa có ở đây thì nằm
+ngoài phạm vi.
+
+| # | Ngày | Quyết định | Lý do |
+| --- | --- | --- | --- |
+| 1 | 28/11/2026 | Xây lại từ đầu trong repo này; repo cũ chỉ để tham khảo, commit `9d42637` được gắn tag `legacy-demo-2026-11-10` làm bản dự phòng. | Chỉ khoảng 35% mã cũ phục vụ hệ thống đang chạy; hợp đồng cũ có hai đường treo escrow. |
+| 2 | 28/11/2026 | Không lấy Spec V2 (gây quỹ tuần tự, BackerDAO, Court 2, CCPS-1) làm thứ để xây. | Báo cáo readiness của dự án cũ xếp NO-GO; số liệu SIM-01 không ủng hộ; tám quyết định nền chưa chốt. |
+| 3 | 28/11/2026 | Lõi v1.0: gọi vốn cả campaign một lần, một tòa 3 Judge, một lần bốc lại, một lần nộp lại. | Cơ chế nhỏ nhất còn giữ được ý tưởng; mọi thứ khác phải thắng nó trong dữ liệu trước khi được xây. |
+| 4 | 28/11/2026 | Hai phiếu reveal trùng nhau là đủ để có phán quyết. | Phiếu thứ ba không đổi được kết quả; quy tắc "cả ba phải reveal" làm 48% số vụ thất bại khi mỗi Judge vắng mặt 20%. |
+| 5 | 28/11/2026 | Judge nhận phí cố định khi reveal trong tòa có phán quyết; không phạt phiếu thiểu số; không reveal thì mất cọc. | Phạt thiểu số khiến im lặng có lợi hơn nói thật. |
+| 6 | 28/11/2026 | Phí tòa trừ vào ngân sách milestone; khi milestone FAIL thì backer chịu phần phí đó. Không bắt creator đặt cọc. | Ít trạng thái nhất. Xem lại ở v1.1 nếu thử nghiệm cho thấy creator nộp ẩu. |
+| 7 | 28/11/2026 | Phạm vi sản phẩm là tài trợ có nghiệm thu cho mọi loại công việc; bỏ nghĩa vụ giao PDF; bằng chứng công khai, có kiểu; tiêu chí là checklist khách quan. | Lấy từ đề xuất V2-General. Hợp đồng vốn không phụ thuộc ngành; bằng chứng công khai giúp Judge kiểm được. |
+| 8 | 28/11/2026 | v1.0 không có server, database, indexer. Mô tả và bằng chứng là chuỗi JSON trong event, hợp đồng lưu hash. | Bằng chứng công khai thì không cần kho tệp riêng tư; chain local đủ để giao diện đọc trực tiếp. |
+| 9 | 28/11/2026 | `settle(campaignId)` là điểm duy nhất chốt vụ xét và áp kết quả vào campaign. | Loại bỏ bước đồng bộ giữa hai hợp đồng, nơi phát sinh cả hai lỗi treo của bản cũ. |
+| 10 | 28/11/2026 | Hồ sơ Maintainer, perks, season, pool Judge theo chuyên môn, kháng cáo: ngoài phạm vi v1.0. | Chỉ xét lại sau khi lõi chạy và có số liệu. |
