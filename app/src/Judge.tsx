@@ -1,18 +1,23 @@
+import { useState } from 'react'
 import type { Ctx } from './App'
 import { CaseBox, Criteria, EvidenceView } from './Campaign'
-import { SYMBOL, abis, addresses, ensureAllowance, labelOf, publicClient, send, voteSalt } from './chain'
-import { CaseState, Vote, timeLeft, usdc, type Case } from './data'
+import { SYMBOL, abis, addresses, ensureAllowance, publicClient, send, voteSalt } from './chain'
+import { CaseState, Vote, parseUsdc, timeLeft, usdc, type Case } from './data'
 
 export function JudgePanel({ ctx }: { ctx: Ctx }) {
   const { snap, me, busy, run } = ctx
-  const seat = snap.cases.find((c) => c.id === snap.me.seatedCase)
+  const [amount, setAmount] = useState('')
+  const held = snap.cases.find((c) => c.id === snap.me.seatedCase)
+  const seat = held && held.state === CaseState.SEATED ? held : undefined
   const waiting = snap.cases.filter((c) => c.state === CaseState.DRAWING && snap.now < c.drawDeadline)
+  const value = parseUsdc(amount)
 
-  const join = () =>
+  const stake = () =>
     run(async () => {
-      await ensureAllowance(me, 'court', snap.judgeBond)
-      await send(me, { to: 'court', fn: 'join' })
-    }, 'Đã vào pool Judge.')
+      await ensureAllowance(me, 'court', value)
+      await send(me, { to: 'court', fn: 'stake', args: [value] })
+      setAmount('')
+    }, 'Đã nạp tiền cọc.')
 
   return (
     <>
@@ -20,12 +25,12 @@ export function JudgePanel({ ctx }: { ctx: Ctx }) {
       <section className="panel">
         <div className="stats">
           <div>
-            <b>{snap.pool.length}</b>
-            <span>Judge đang chờ trong pool</span>
+            <b>{String(snap.judgeCount)}</b>
+            <span>ví đang đặt cọc làm Judge</span>
           </div>
           <div>
-            <b>{usdc(snap.judgeBond)}</b>
-            <span>{SYMBOL} tiền cọc mỗi Judge</span>
+            <b>{usdc(snap.me.stake)}</b>
+            <span>{SYMBOL} tiền cọc của bạn</span>
           </div>
           <div>
             <b>{usdc(snap.me.courtBalance)}</b>
@@ -33,32 +38,45 @@ export function JudgePanel({ ctx }: { ctx: Ctx }) {
           </div>
         </div>
         <p>
-          {seat
-            ? `Bạn đang ngồi tòa #${seat.id}.`
-            : snap.me.inPool
-              ? 'Bạn đang ở trong pool và có thể được chọn bất cứ lúc nào.'
-              : 'Bạn chưa ở trong pool.'}
+          Mỗi vụ xét yêu cầu mỗi ghế cọc {Number(snap.stakeRateBps) / 100}% ngân sách của milestone, tối thiểu{' '}
+          {usdc(snap.stakeFloor)} {SYMBOL}. Cọc nhiều hơn chỉ giúp bạn đủ điều kiện cho vụ lớn hơn: mỗi ví vẫn một
+          vé, mỗi ghế vẫn một phiếu.
+          {snap.stakeMaturity > 0n &&
+            ` Tiền cọc phải nằm yên ${timeSpan(snap.stakeMaturity)} trước khi vụ xét mở thì mới được tính; nạp thêm sẽ tính lại từ đầu.`}
         </p>
         <div className="row">
-          {!snap.me.inPool && !seat && (
-            <button className="primary" disabled={busy} onClick={join}>
-              Vào pool (cọc {usdc(snap.judgeBond)} {SYMBOL})
-            </button>
-          )}
-          {snap.me.inPool && (
-            <button disabled={busy} onClick={() => run(() => send(me, { to: 'court', fn: 'leave' }), 'Đã rời pool, tiền cọc đã về ví.')}>
-              Rời pool và lấy lại tiền cọc
-            </button>
-          )}
+          <input
+            inputMode="decimal"
+            placeholder={`Số ${SYMBOL}`}
+            value={amount}
+            onChange={(e) => setAmount(e.target.value)}
+          />
+          <button className="primary" disabled={busy || value === 0n} onClick={stake}>
+            Nạp cọc
+          </button>
+          <button
+            disabled={busy || value === 0n || value > snap.me.stake || held !== undefined}
+            onClick={() =>
+              run(async () => {
+                await send(me, { to: 'court', fn: 'unstake', args: [value] })
+                setAmount('')
+              }, 'Tiền cọc đã về ví.')
+            }
+          >
+            Rút cọc
+          </button>
           {snap.me.courtBalance > 0n && (
             <button disabled={busy} onClick={() => run(() => send(me, { to: 'court', fn: 'withdraw' }), 'Đã rút về ví.')}>
-              Rút {usdc(snap.me.courtBalance)} {SYMBOL}
+              Rút {usdc(snap.me.courtBalance)} {SYMBOL} phí
             </button>
           )}
         </div>
         <p className="muted small">
-          Trong pool: {snap.pool.length ? snap.pool.map(labelOf).join(', ') : 'chưa có ai'}. Judge nhận cùng một mức phí
-          dù bỏ phiếu PASS hay FAIL và dù thuộc đa số hay thiểu số. Không reveal thì mất toàn bộ tiền cọc.
+          {held
+            ? `Bạn đang giữ ghế ở tòa #${held.id}; tiền cọc bị khóa cho tới khi vụ đó kết thúc. `
+            : ''}
+          Judge nhận cùng một mức phí dù bỏ phiếu PASS hay FAIL và dù thuộc đa số hay thiểu số. Đã nhận ghế mà không
+          reveal thì mất phần cọc của vụ đó.
         </p>
       </section>
 
@@ -66,18 +84,24 @@ export function JudgePanel({ ctx }: { ctx: Ctx }) {
 
       {waiting.length > 0 && (
         <>
-          <h2>Vụ xét đang chờ bốc tòa</h2>
-          {waiting.map((c) => (
-            <section key={String(c.id)} className="panel">
-              <a href={`#c/${c.campaignId}`}>Campaign #{String(c.campaignId)}</a>
-              <CaseBox ctx={ctx} c={c} />
-            </section>
-          ))}
+          <h2>Vụ xét đang nhận ghế</h2>
+          {waiting.map((c) => {
+            const campaign = snap.campaigns.find((x) => x.id === c.campaignId)
+            return (
+              <section key={String(c.id)} className="panel">
+                <a href={`#c/${c.campaignId}`}>{campaign?.terms.title ?? `Campaign #${c.campaignId}`}</a>
+                <CaseBox ctx={ctx} c={c} />
+              </section>
+            )
+          })}
         </>
       )}
     </>
   )
 }
+
+const timeSpan = (seconds: bigint) =>
+  seconds % 86400n === 0n ? `${seconds / 86400n} ngày` : `${Math.round(Number(seconds) / 3600)} giờ`
 
 /** The case this Judge sits on: what to check, then commit and reveal. */
 function Seat({ ctx, c }: { ctx: Ctx; c: Case }) {

@@ -11,8 +11,15 @@ interface IConflictSource {
 }
 
 /// @title JudgeCourt
-/// @notice Judge pool, random three-Judge courts, commit-reveal voting, fees and bonds.
-///         See docs/SPEC.md section 4.3 and 4.4. Only the escrow opens and closes cases.
+/// @notice Judge stakes, three-Judge courts chosen by sortition, commit-reveal voting, fees.
+///         See docs/SPEC.md sections 4.3 and 4.4. Only the escrow opens and closes cases.
+///
+///         Choosing a court: a case fixes who is eligible and how much stake it needs at the
+///         moment it opens. Its seed is the hash of the block that opened it, which nobody
+///         knows while that block is being built. Every eligible Judge then holds one ticket,
+///         keccak(seed, judge); the three lowest tickets claimed before the deadline sit.
+///         A ticket depends on nothing a participant can change afterwards, so the result
+///         cannot be steered by timing a call or by joining, leaving or adding stake.
 contract JudgeCourt is ReentrancyGuard {
     using SafeERC20 for IERC20;
 
@@ -29,8 +36,7 @@ contract JudgeCourt is ReentrancyGuard {
     }
     enum CaseState {
         NONE,
-        DRAWING,
-        SEATED,
+        OPEN,
         CLOSED
     }
 
@@ -40,24 +46,34 @@ contract JudgeCourt is ReentrancyGuard {
         bytes32 evidenceHash;
         uint256 fee;
         uint256 excludedCaseId;
+        uint256 requiredStake; // locked per seat; forfeited by a Judge who does not reveal
+        bytes32 seed; // zero until fixed from the hash of `seedBlock`
         CaseState state;
         Outcome outcome;
-        uint64 drawDeadline;
+        uint64 seedBlock;
+        uint64 openedAt;
+        uint64 drawDeadline; // seats can be claimed before this
         uint64 commitDeadline;
         uint64 revealDeadline;
+        uint8 seats;
         uint8 commits;
         uint8 reveals;
         address[3] judges;
+        uint256[3] tickets;
         bytes32[3] commitments;
         Vote[3] votes;
     }
 
     uint256 public constant COURT_SIZE = 3;
-    uint256 public constant DRAW_TRIES = 48;
+    /// EIP-2935 block-hash history. Where it exists a seed can be fixed for about 8,000 blocks
+    /// after the case opened; elsewhere only for the 256 blocks the EVM itself remembers.
+    address internal constant HISTORY = 0x0000F90827F1C53a10cb7A02335B175320002935;
 
     IERC20 public immutable token;
     address public immutable escrow;
-    uint256 public immutable judgeBond;
+    uint256 public immutable stakeFloor;
+    uint256 public immutable stakeRateBps;
+    uint64 public immutable stakeMaturity;
     uint64 public immutable drawWindow;
     uint64 public immutable commitWindow;
     uint64 public immutable revealWindow;
@@ -65,40 +81,49 @@ contract JudgeCourt is ReentrancyGuard {
     uint256 public caseCount;
     mapping(uint256 => Case) private _cases;
 
-    address[] private _pool;
-    mapping(address => uint256) private _poolSlot; // index + 1; 0 = not in the pool
-    mapping(address => uint256) public seatedCase; // 0 = not seated
+    mapping(address => uint256) public stakeOf;
+    mapping(address => uint64) public stakedSince; // time of the last stake increase; 0 = none
+    mapping(address => uint256) public seatedCase; // case whose seat the Judge holds; 0 = none
+    uint256 public judgeCount; // addresses with a stake
 
-    mapping(address => uint256) public balanceOf; // fees and bond shares waiting to be withdrawn
+    mapping(address => uint256) public balanceOf; // fees and forfeited-stake shares to withdraw
     uint256 public totalBalances;
-    uint256 public bondsHeld; // bonds of Judges in the pool or seated
-    uint256 public sunk; // forfeited bonds nobody can claim
+    uint256 public stakesHeld;
+    uint256 public sunk; // forfeited stake nobody can claim
 
-    event JudgeJoined(address indexed judge);
-    event JudgeLeft(address indexed judge);
+    event Staked(address indexed judge, uint256 amount, uint256 stake);
+    event Unstaked(address indexed judge, uint256 amount, uint256 stake);
     event CaseOpened(
         uint256 indexed caseId,
         uint256 indexed campaignId,
         uint256 milestoneId,
         bytes32 evidenceHash,
         uint256 excludedCaseId,
+        uint256 requiredStake,
         uint64 drawDeadline
     );
-    event CourtDrawn(
-        uint256 indexed caseId, address[3] judges, uint64 commitDeadline, uint64 revealDeadline
-    );
+    event SeedFixed(uint256 indexed caseId, bytes32 seed);
+    event SeatClaimed(uint256 indexed caseId, address indexed judge, uint256 ticket);
+    event SeatLost(uint256 indexed caseId, address indexed judge);
     event VoteCommitted(uint256 indexed caseId, address indexed judge);
     event VoteRevealed(uint256 indexed caseId, address indexed judge, Vote vote);
-    event BondForfeited(uint256 indexed caseId, address indexed judge, uint256 amount);
+    event StakeForfeited(uint256 indexed caseId, address indexed judge, uint256 amount);
     event CaseClosed(uint256 indexed caseId, Outcome outcome, uint256 feePaid);
     event Withdrawn(address indexed account, uint256 amount);
 
     error NotEscrow();
-    error AlreadyJudge();
-    error NotInPool();
+    error ZeroAmount();
+    error StakeLocked();
+    error InsufficientStake();
     error WrongCaseState();
     error DrawClosed();
-    error NotEnoughEligibleJudges();
+    error SeedUnavailable();
+    error AlreadySeated();
+    error StakeTooLow();
+    error StakeTooRecent();
+    error Conflicted();
+    error TicketTooHigh();
+    error CourtNotSeated();
     error NotSeated();
     error CommitClosed();
     error AlreadyCommitted();
@@ -114,36 +139,52 @@ contract JudgeCourt is ReentrancyGuard {
 
     constructor(
         IERC20 token_,
-        uint256 judgeBond_,
+        uint256 stakeFloor_,
+        uint256 stakeRateBps_,
+        uint64 stakeMaturity_,
         uint64 drawWindow_,
         uint64 commitWindow_,
         uint64 revealWindow_
     ) {
-        require(judgeBond_ > 0 && drawWindow_ > 0 && commitWindow_ > 0 && revealWindow_ > 0);
+        require(stakeFloor_ > 0 && stakeRateBps_ <= 10_000);
+        require(drawWindow_ > 0 && commitWindow_ > 0 && revealWindow_ > 0);
         token = token_;
         escrow = msg.sender;
-        judgeBond = judgeBond_;
+        stakeFloor = stakeFloor_;
+        stakeRateBps = stakeRateBps_;
+        stakeMaturity = stakeMaturity_;
         drawWindow = drawWindow_;
         commitWindow = commitWindow_;
         revealWindow = revealWindow_;
     }
 
-    // ------------------------------------------------------------------ pool
+    // ----------------------------------------------------------------- stake
 
-    function join() external nonReentrant {
-        if (_poolSlot[msg.sender] != 0 || seatedCase[msg.sender] != 0) revert AlreadyJudge();
-        bondsHeld += judgeBond;
-        _addToPool(msg.sender);
-        token.safeTransferFrom(msg.sender, address(this), judgeBond);
-        emit JudgeJoined(msg.sender);
+    /// @notice Adds stake. A larger stake buys eligibility for larger cases and nothing else:
+    ///         one ticket per address, one vote per seat. Any increase restarts the maturity
+    ///         clock, so stake cannot be raised to qualify for a case that is already open.
+    function stake(uint256 amount) external nonReentrant {
+        if (amount == 0) revert ZeroAmount();
+        if (stakeOf[msg.sender] == 0) judgeCount++;
+        stakeOf[msg.sender] += amount;
+        stakedSince[msg.sender] = uint64(block.timestamp);
+        stakesHeld += amount;
+        token.safeTransferFrom(msg.sender, address(this), amount);
+        emit Staked(msg.sender, amount, stakeOf[msg.sender]);
     }
 
-    function leave() external nonReentrant {
-        if (_poolSlot[msg.sender] == 0) revert NotInPool();
-        _removeFromPool(msg.sender);
-        bondsHeld -= judgeBond;
-        token.safeTransfer(msg.sender, judgeBond);
-        emit JudgeLeft(msg.sender);
+    function unstake(uint256 amount) external nonReentrant {
+        if (amount == 0) revert ZeroAmount();
+        if (seatedCase[msg.sender] != 0) revert StakeLocked();
+        if (amount > stakeOf[msg.sender]) revert InsufficientStake();
+        stakeOf[msg.sender] -= amount;
+        stakesHeld -= amount;
+        if (stakeOf[msg.sender] == 0) {
+            judgeCount--;
+            stakedSince[msg.sender] = 0;
+        }
+        token.safeTransfer(msg.sender, amount);
+        emit Unstaked(msg.sender, amount, stakeOf[msg.sender]);
     }
 
     function withdraw() external nonReentrant {
@@ -155,14 +196,22 @@ contract JudgeCourt is ReentrancyGuard {
         emit Withdrawn(msg.sender, amount);
     }
 
+    /// @notice Stake a Judge must hold to sit on a case that decides `value` tokens.
+    function requiredStakeFor(uint256 value) public view returns (uint256) {
+        uint256 byValue = (value * stakeRateBps + 9_999) / 10_000;
+        return byValue > stakeFloor ? byValue : stakeFloor;
+    }
+
     // ----------------------------------------------------------------- cases
 
+    /// @param value the amount the ruling decides (the milestone budget).
     /// @param excludedCaseId a previous case whose Judges may not sit again (0 = none).
     function openCase(
         uint256 campaignId,
         uint256 milestoneId,
         bytes32 evidenceHash,
         uint256 fee,
+        uint256 value,
         uint256 excludedCaseId
     ) external returns (uint256 caseId) {
         if (msg.sender != escrow) revert NotEscrow();
@@ -173,53 +222,71 @@ contract JudgeCourt is ReentrancyGuard {
         c.evidenceHash = evidenceHash;
         c.fee = fee;
         c.excludedCaseId = excludedCaseId;
-        c.state = CaseState.DRAWING;
-        c.drawDeadline = uint64(block.timestamp) + drawWindow;
+        c.requiredStake = requiredStakeFor(value);
+        c.state = CaseState.OPEN;
+        c.seedBlock = uint64(block.number);
+        c.openedAt = uint64(block.timestamp);
+        c.drawDeadline = c.openedAt + drawWindow;
+        c.commitDeadline = c.drawDeadline + commitWindow;
+        c.revealDeadline = c.commitDeadline + revealWindow;
         emit CaseOpened(
-            caseId, campaignId, milestoneId, evidenceHash, excludedCaseId, c.drawDeadline
+            caseId,
+            campaignId,
+            milestoneId,
+            evidenceHash,
+            excludedCaseId,
+            c.requiredStake,
+            c.drawDeadline
         );
     }
 
-    /// @notice Seats three distinct eligible Judges picked uniformly from the pool. Anyone may
-    ///         call. Reverts without changing state when three cannot be found; call again in a
-    ///         later block. Randomness is block data: suitable for a local chain only.
-    function draw(uint256 caseId) external {
+    /// @notice Records the case's seed while the chain still remembers the hash of the block
+    ///         that opened it. Anyone may call, from the next block on. `claimSeat` does this
+    ///         itself; calling it early matters on chains with fast blocks. A case whose seed
+    ///         is never fixed seats nobody and ends VOID.
+    function fixSeed(uint256 caseId) external {
         Case storage c = _cases[caseId];
-        if (c.state != CaseState.DRAWING) revert WrongCaseState();
+        if (c.state != CaseState.OPEN) revert WrongCaseState();
+        _fixSeed(caseId, c);
+    }
+
+    /// @notice Takes a seat with the caller's ticket. While the court is full, a lower ticket
+    ///         displaces the highest one. The stake is locked for as long as the seat is held.
+    function claimSeat(uint256 caseId) external {
+        Case storage c = _cases[caseId];
+        if (c.state != CaseState.OPEN) revert WrongCaseState();
         if (block.timestamp >= c.drawDeadline) revert DrawClosed();
+        _fixSeed(caseId, c);
 
-        uint256 size = _pool.length;
-        if (size < COURT_SIZE) revert NotEnoughEligibleJudges();
-        bytes32 seed =
-            keccak256(abi.encode(block.prevrandao, blockhash(block.number - 1), caseId, size));
+        if (seatedCase[msg.sender] != 0) revert AlreadySeated();
+        if (stakeOf[msg.sender] < c.requiredStake) revert StakeTooLow();
+        if (uint256(stakedSince[msg.sender]) + stakeMaturity > c.openedAt) revert StakeTooRecent();
+        if (c.excludedCaseId != 0 && _seatOf(_cases[c.excludedCaseId], msg.sender) < 3) {
+            revert Conflicted();
+        }
+        if (IConflictSource(escrow).isConflicted(c.campaignId, msg.sender)) revert Conflicted();
 
-        address[3] memory picked;
-        uint256 found;
-        for (uint256 i = 0; i < DRAW_TRIES && found < COURT_SIZE; i++) {
-            address candidate = _pool[uint256(keccak256(abi.encode(seed, i))) % size];
-            if (candidate == picked[0] || candidate == picked[1]) continue;
-            if (c.excludedCaseId != 0 && _seatOf(_cases[c.excludedCaseId], candidate) < 3) {
-                continue;
+        uint256 ticket = ticketOf(caseId, msg.sender);
+        uint256 seat;
+        if (c.seats < COURT_SIZE) {
+            seat = c.seats++;
+        } else {
+            for (uint256 i = 1; i < COURT_SIZE; i++) {
+                if (c.tickets[i] > c.tickets[seat]) seat = i;
             }
-            if (IConflictSource(escrow).isConflicted(c.campaignId, candidate)) continue;
-            picked[found++] = candidate;
+            if (ticket >= c.tickets[seat]) revert TicketTooHigh();
+            seatedCase[c.judges[seat]] = 0;
+            emit SeatLost(caseId, c.judges[seat]);
         }
-        if (found < COURT_SIZE) revert NotEnoughEligibleJudges();
-
-        for (uint256 i = 0; i < COURT_SIZE; i++) {
-            _removeFromPool(picked[i]);
-            seatedCase[picked[i]] = caseId;
-        }
-        c.judges = picked;
-        c.state = CaseState.SEATED;
-        c.commitDeadline = uint64(block.timestamp) + commitWindow;
-        c.revealDeadline = c.commitDeadline + revealWindow;
-        emit CourtDrawn(caseId, picked, c.commitDeadline, c.revealDeadline);
+        c.judges[seat] = msg.sender;
+        c.tickets[seat] = ticket;
+        seatedCase[msg.sender] = caseId;
+        emit SeatClaimed(caseId, msg.sender, ticket);
     }
 
     function commit(uint256 caseId, bytes32 commitment) external {
         Case storage c = _cases[caseId];
-        if (c.state != CaseState.SEATED) revert WrongCaseState();
+        if (!isSeated(caseId)) revert CourtNotSeated();
         uint256 seat = _seatOf(c, msg.sender);
         if (seat == 3) revert NotSeated();
         if (block.timestamp >= c.commitDeadline) revert CommitClosed();
@@ -232,7 +299,7 @@ contract JudgeCourt is ReentrancyGuard {
 
     function reveal(uint256 caseId, Vote vote, bytes32 salt) external {
         Case storage c = _cases[caseId];
-        if (c.state != CaseState.SEATED) revert WrongCaseState();
+        if (!isSeated(caseId)) revert CourtNotSeated();
         uint256 seat = _seatOf(c, msg.sender);
         if (seat == 3) revert NotSeated();
         if (c.commits < COURT_SIZE && block.timestamp < c.commitDeadline) revert RevealNotOpen();
@@ -256,8 +323,12 @@ contract JudgeCourt is ReentrancyGuard {
         if (!canClose(caseId)) revert NotReadyToClose();
         Case storage c = _cases[caseId];
 
-        if (c.state == CaseState.DRAWING) {
+        if (c.seats < COURT_SIZE) {
+            // No court formed: nobody took on a duty, so nobody is penalised.
             outcome = Outcome.VOID;
+            for (uint256 i = 0; i < c.seats; i++) {
+                seatedCase[c.judges[i]] = 0;
+            }
         } else {
             uint256 pass;
             uint256 fail;
@@ -268,12 +339,12 @@ contract JudgeCourt is ReentrancyGuard {
             outcome = pass >= 2 ? Outcome.PASS : fail >= 2 ? Outcome.FAIL : Outcome.VOID;
 
             uint256 present = pass + fail;
-            uint256 forfeited = (COURT_SIZE - present) * judgeBond;
+            uint256 forfeited = (COURT_SIZE - present) * c.requiredStake;
             uint256 share = present == 0 ? 0 : forfeited / present;
             uint256 fee = outcome == Outcome.VOID ? 0 : c.fee;
             feePaid = fee * present;
 
-            bondsHeld -= forfeited;
+            stakesHeld -= forfeited;
             sunk += forfeited - share * present;
             totalBalances += (share + fee) * present;
 
@@ -281,10 +352,14 @@ contract JudgeCourt is ReentrancyGuard {
                 address judge = c.judges[i];
                 seatedCase[judge] = 0;
                 if (c.votes[i] == Vote.NONE) {
-                    emit BondForfeited(caseId, judge, judgeBond);
+                    stakeOf[judge] -= c.requiredStake;
+                    if (stakeOf[judge] == 0) {
+                        judgeCount--;
+                        stakedSince[judge] = 0;
+                    }
+                    emit StakeForfeited(caseId, judge, c.requiredStake);
                 } else {
                     balanceOf[judge] += share + fee;
-                    _addToPool(judge);
                 }
             }
         }
@@ -297,13 +372,25 @@ contract JudgeCourt is ReentrancyGuard {
 
     // ----------------------------------------------------------------- views
 
+    /// @notice True once the claim period is over with all three seats taken.
+    function isSeated(uint256 caseId) public view returns (bool) {
+        Case storage c = _cases[caseId];
+        return c.state == CaseState.OPEN && c.seats == COURT_SIZE
+            && block.timestamp >= c.drawDeadline;
+    }
+
     function canClose(uint256 caseId) public view returns (bool) {
         Case storage c = _cases[caseId];
-        if (c.state == CaseState.DRAWING) return block.timestamp >= c.drawDeadline;
-        if (c.state == CaseState.SEATED) {
-            return c.reveals == COURT_SIZE || block.timestamp >= c.revealDeadline;
-        }
-        return false;
+        if (c.state != CaseState.OPEN || block.timestamp < c.drawDeadline) return false;
+        if (c.seats < COURT_SIZE) return true;
+        return c.reveals == COURT_SIZE || block.timestamp >= c.revealDeadline;
+    }
+
+    /// @notice A Judge's ticket for a case; lower is better. Reverts until the seed is fixed.
+    function ticketOf(uint256 caseId, address judge) public view returns (uint256) {
+        bytes32 seed = _cases[caseId].seed;
+        if (seed == bytes32(0)) revert SeedUnavailable();
+        return uint256(keccak256(abi.encode(seed, judge)));
     }
 
     function hashVote(uint256 caseId, address judge, Vote vote, bytes32 salt)
@@ -318,39 +405,30 @@ contract JudgeCourt is ReentrancyGuard {
         return _cases[caseId];
     }
 
-    function poolSize() external view returns (uint256) {
-        return _pool.length;
-    }
-
-    function poolAt(uint256 index) external view returns (address) {
-        return _pool[index];
-    }
-
-    function inPool(address judge) external view returns (bool) {
-        return _poolSlot[judge] != 0;
-    }
-
     // -------------------------------------------------------------- internal
 
     /// @return seat index 0..2, or 3 when `who` does not sit on the case.
     function _seatOf(Case storage c, address who) private view returns (uint256) {
-        for (uint256 i = 0; i < COURT_SIZE; i++) {
+        for (uint256 i = 0; i < c.seats; i++) {
             if (c.judges[i] == who) return i;
         }
         return 3;
     }
 
-    function _addToPool(address judge) private {
-        _pool.push(judge);
-        _poolSlot[judge] = _pool.length;
+    function _fixSeed(uint256 caseId, Case storage c) private {
+        if (c.seed != bytes32(0)) return;
+        bytes32 blockHash = _hashOfBlock(c.seedBlock);
+        if (blockHash == bytes32(0)) revert SeedUnavailable();
+        c.seed = keccak256(abi.encode(blockHash, address(this), caseId));
+        emit SeedFixed(caseId, c.seed);
     }
 
-    function _removeFromPool(address judge) private {
-        uint256 slot = _poolSlot[judge];
-        address last = _pool[_pool.length - 1];
-        _pool[slot - 1] = last;
-        _poolSlot[last] = slot;
-        _pool.pop();
-        _poolSlot[judge] = 0;
+    function _hashOfBlock(uint256 number) private view returns (bytes32 result) {
+        if (number >= block.number) return bytes32(0);
+        result = blockhash(number);
+        if (result == bytes32(0) && HISTORY.code.length > 0) {
+            (bool ok, bytes memory data) = HISTORY.staticcall(abi.encode(number));
+            if (ok && data.length == 32) result = abi.decode(data, (bytes32));
+        }
     }
 }

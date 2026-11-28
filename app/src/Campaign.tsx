@@ -4,6 +4,7 @@ import { SYMBOL, ensureAllowance, labelOf, send } from './chain'
 import {
   CampaignState,
   CaseState,
+  claimBlocker,
   END_REASONS,
   MilestoneState,
   Outcome,
@@ -264,10 +265,12 @@ const OUTCOMES = ['', 'PASS', 'FAIL', 'Vô hiệu']
 /** One court: who sits, what they have done, and what happens next. */
 export function CaseBox({ ctx, c }: { ctx: Ctx; c: Case }) {
   const { snap, me, busy, run } = ctx
-  const seated = c.state !== CaseState.DRAWING && c.judges.some((j) => j !== '0x0000000000000000000000000000000000000000')
+  const campaign = snap.campaigns.find((x) => x.id === c.campaignId)
+  const claiming = c.state === CaseState.DRAWING && snap.now < c.drawDeadline
+  const seedFixed = BigInt(c.seed) !== 0n
   let headline: string
   if (c.state === CaseState.DRAWING) {
-    headline = snap.now < c.drawDeadline ? `Chờ bốc tòa · ${timeLeft(snap.now, c.drawDeadline)}` : 'Quá hạn bốc tòa'
+    headline = claiming ? `Đang nhận ghế (${c.seats}/3) · ${timeLeft(snap.now, c.drawDeadline)}` : 'Không đủ 3 Judge nhận ghế'
   } else if (c.state === CaseState.SEATED) {
     const revealOpen = c.commits === 3 || snap.now >= c.commitDeadline
     headline = !revealOpen
@@ -277,29 +280,36 @@ export function CaseBox({ ctx, c }: { ctx: Ctx; c: Case }) {
     headline = `Kết quả: ${OUTCOMES[c.outcome]}`
   }
   const tone = c.state !== CaseState.CLOSED ? 'amber' : c.outcome === Outcome.PASS ? 'green' : c.outcome === Outcome.FAIL ? 'red' : 'gray'
+  const blocker = claiming ? claimBlocker(snap, c, campaign) : null
 
   return (
     <div className="case">
       <div className="titlerow">
         <h4>
           Tòa #{String(c.id)}
-          {c.excludedCaseId > 0n && <span className="muted"> · bốc lại sau tòa #{String(c.excludedCaseId)}</span>}
+          {c.excludedCaseId > 0n && <span className="muted"> · lập lại sau tòa #{String(c.excludedCaseId)}</span>}
+          <span className="muted"> · cọc mỗi ghế {usdc(c.requiredStake)} {SYMBOL}</span>
         </h4>
         <span className={`badge ${tone}`}>{headline}</span>
       </div>
-      {seated && (
+      {c.seats > 0 && (
         <ul className="seats">
-          {c.judges.map((judge, seat) => {
+          {c.judges.slice(0, c.seats).map((judge, seat) => {
             const vote = c.votes[seat]
             const committed = BigInt(c.commitments[seat]) !== 0n
+            const full = c.seats === 3
             const text =
               vote !== Vote.NONE
                 ? `đã reveal: ${vote === Vote.PASS ? 'PASS' : 'FAIL'}`
                 : c.state === CaseState.CLOSED
-                  ? 'vắng mặt — mất tiền cọc'
-                  : committed
-                    ? 'đã commit'
-                    : 'chưa commit'
+                  ? full
+                    ? 'vắng mặt — mất tiền cọc của vụ này'
+                    : 'đã nhận ghế, tòa không thành'
+                  : c.state === CaseState.DRAWING
+                    ? 'đang giữ ghế'
+                    : committed
+                      ? 'đã commit'
+                      : 'chưa commit'
             return (
               <li key={judge}>
                 <b>{labelOf(judge)}</b>
@@ -309,15 +319,32 @@ export function CaseBox({ ctx, c }: { ctx: Ctx; c: Case }) {
           })}
         </ul>
       )}
-      {c.state === CaseState.DRAWING && snap.now < c.drawDeadline && (
+      {claiming && !seedFixed && (
         <div className="row">
           <button
             disabled={busy}
-            onClick={() => run(() => send(me, { to: 'court', fn: 'draw', args: [c.id] }), 'Đã lập tòa 3 Judge.')}
+            onClick={() => run(() => send(me, { to: 'court', fn: 'fixSeed', args: [c.id] }), 'Đã chốt số ngẫu nhiên của vụ xét.')}
           >
-            Bốc tòa
+            Chốt số ngẫu nhiên
           </button>
-          <span className="muted">Ai cũng bấm được. Pool hiện có {snap.pool.length} Judge.</span>
+          <span className="muted">
+            Ai cũng bấm được, và nên bấm sớm: số ngẫu nhiên lấy từ block đã mở vụ xét, chain chỉ nhớ nó một thời gian.
+          </span>
+        </div>
+      )}
+      {claiming && seedFixed && (
+        <div className="row">
+          <button
+            className="primary"
+            disabled={busy || blocker !== null}
+            onClick={() => run(() => send(me, { to: 'court', fn: 'claimSeat', args: [c.id] }), 'Bạn đang giữ một ghế. Ghế có thể bị vé tốt hơn thay thế cho tới hết hạn.')}
+          >
+            Nhận ghế
+          </button>
+          <span className="muted">
+            {blocker ??
+              'Ba vé thấp nhất nhận ghế trước hạn sẽ lập tòa. Vé của mỗi ví là cố định; nhận sớm hay muộn không đổi kết quả.'}
+          </span>
         </div>
       )}
     </div>

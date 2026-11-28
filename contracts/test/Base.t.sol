@@ -9,7 +9,9 @@ import { JudgeCourt } from "../src/JudgeCourt.sol";
 /// Shared deployment and helpers. Amounts are in MockUSDC base units (6 decimals).
 abstract contract Base is Test {
     uint256 internal constant USDC = 1e6;
-    uint256 internal constant BOND = 20 * USDC;
+    /// Stake locked per seat on a case about the first milestone: 5% of its 600 USDC budget.
+    uint256 internal constant BOND = 30 * USDC;
+    uint256 internal constant STAKE = 100 * USDC;
     uint256 internal constant FEE = 5 * USDC;
     uint64 internal constant DAY = 1 days;
 
@@ -24,7 +26,8 @@ abstract contract Base is Test {
 
     function setUp() public virtual {
         usdc = new MockUSDC();
-        escrow = new CampaignEscrow(usdc, 1 * USDC, 3 * DAY, BOND, DAY, DAY, DAY);
+        // Stake: floor 20 USDC, 5% of the milestone budget, mature after one day.
+        escrow = new CampaignEscrow(usdc, 1 * USDC, 3 * DAY, 20 * USDC, 500, DAY, DAY, DAY, DAY);
         court = escrow.court();
         _fundAccount(creator);
         _fundAccount(alice);
@@ -34,8 +37,9 @@ abstract contract Base is Test {
             judges.push(judge);
             _fundAccount(judge);
             vm.prank(judge);
-            court.join();
+            court.stake(STAKE);
         }
+        vm.warp(block.timestamp + DAY + 1);
     }
 
     function _fundAccount(address who) internal {
@@ -80,10 +84,15 @@ abstract contract Base is Test {
         return escrow.getMilestones(id)[c.current].caseId;
     }
 
+    /// Every Judge of the fixture claims a seat; the three lowest tickets keep theirs. Returns
+    /// at the end of the claim period, with the court seated.
     function _draw(uint256 caseId) internal returns (address[3] memory seated) {
         vm.roll(block.number + 1);
-        vm.prevrandao(keccak256(abi.encode(caseId, block.number)));
-        court.draw(caseId);
+        for (uint256 i = 0; i < judges.length; i++) {
+            vm.prank(judges[i]);
+            try court.claimSeat(caseId) { } catch { }
+        }
+        vm.warp(court.getCase(caseId).drawDeadline);
         seated = court.getCase(caseId).judges;
     }
 

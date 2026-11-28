@@ -124,7 +124,9 @@ contract CampaignEscrow is ReentrancyGuard, IConflictSource {
         IERC20 token_,
         uint256 minContribution_,
         uint64 correctionWindow_,
-        uint256 judgeBond_,
+        uint256 stakeFloor_,
+        uint256 stakeRateBps_,
+        uint64 stakeMaturity_,
         uint64 drawWindow_,
         uint64 commitWindow_,
         uint64 revealWindow_
@@ -133,7 +135,15 @@ contract CampaignEscrow is ReentrancyGuard, IConflictSource {
         token = token_;
         minContribution = minContribution_;
         correctionWindow = correctionWindow_;
-        court = new JudgeCourt(token_, judgeBond_, drawWindow_, commitWindow_, revealWindow_);
+        court = new JudgeCourt(
+            token_,
+            stakeFloor_,
+            stakeRateBps_,
+            stakeMaturity_,
+            drawWindow_,
+            commitWindow_,
+            revealWindow_
+        );
         // The court pulls Judge fees while closing a case. It is this contract's own child.
         token_.forceApprove(address(court), type(uint256).max);
     }
@@ -238,7 +248,7 @@ contract CampaignEscrow is ReentrancyGuard, IConflictSource {
         m.submissions++;
         m.courts = 1;
         m.evidenceHash = keccak256(bytes(evidence));
-        m.caseId = court.openCase(campaignId, c.current, m.evidenceHash, c.judgeFee, 0);
+        m.caseId = court.openCase(campaignId, c.current, m.evidenceHash, c.judgeFee, m.budget, 0);
         _textBlocks[campaignId].push(uint64(block.number));
         emit EvidenceSubmitted(
             campaignId, c.current, m.submissions, m.caseId, m.evidenceHash, evidence
@@ -294,7 +304,9 @@ contract CampaignEscrow is ReentrancyGuard, IConflictSource {
         } else {
             if (m.courts == 1) {
                 m.courts = 2;
-                m.caseId = court.openCase(campaignId, index, m.evidenceHash, c.judgeFee, m.caseId);
+                m.caseId = court.openCase(
+                    campaignId, index, m.evidenceHash, c.judgeFee, m.budget, m.caseId
+                );
                 emit CourtReopened(campaignId, index, m.caseId);
             } else {
                 _openRefunds(campaignId, c, EndReason.PROTOCOL_FAIL);

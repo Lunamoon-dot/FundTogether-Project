@@ -34,6 +34,9 @@ async function tx(from, to, functionName, args = []) {
   const { request } = await client.simulateContract({ account, ...contracts[to], functionName, args })
   const receipt = await client.waitForTransactionReceipt({ hash: await wallet.writeContract(request) })
   if (receipt.status !== 'success') throw new Error(`${functionName} reverted`)
+  // A local chain only mines when asked. A case's seed is the hash of the block that opened
+  // it, readable from the next block on, so keep the chain one block ahead like a live one.
+  await client.request({ method: 'evm_mine', params: [] })
 }
 
 async function warp(seconds) {
@@ -79,16 +82,22 @@ async function currentCase(id) {
   return (await read('escrow', 'getMilestones', [id]))[campaign.current].caseId
 }
 
+/** Every Judge claims a seat; the three lowest tickets keep theirs. Returns once the claim
+ *  period is over and the court is seated. */
 async function draw(caseId) {
-  for (let attempt = 0; attempt < 10; attempt++) {
+  for (let judge = 5; judge <= 9; judge++) {
     try {
-      await tx(0, 'court', 'draw', [caseId])
-      return (await read('court', 'getCase', [caseId])).judges
+      await tx(judge, 'court', 'claimSeat', [caseId])
     } catch {
-      await client.request({ method: 'evm_mine', params: [] })
+      // a worse ticket than the three already seated
     }
   }
-  throw new Error(`could not seat a court for case ${caseId}`)
+  const { drawDeadline } = await read('court', 'getCase', [caseId])
+  const now = (await client.getBlock()).timestamp
+  if (drawDeadline > now) await warp(Number(drawDeadline - now))
+  const seated = await read('court', 'getCase', [caseId])
+  if (seated.seats !== 3) throw new Error(`could not seat a court for case ${caseId}`)
+  return seated.judges
 }
 
 /** Seats a court, has every Judge commit and reveal the given votes, then settles. */

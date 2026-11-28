@@ -24,7 +24,9 @@ const NETWORKS = {
     nativeCurrency: { name: 'USDC', symbol: 'USDC', decimals: 18 },
     params: {
       FT_MIN_CONTRIBUTION: 1 * USDC,
-      FT_JUDGE_BOND: 20 * USDC,
+      FT_STAKE_FLOOR: 20 * USDC,
+      FT_STAKE_RATE_BPS: 500,
+      FT_STAKE_MATURITY: 1 * DAY,
       FT_CORRECTION_WINDOW: 3 * DAY,
       FT_DRAW_WINDOW: 1 * DAY,
       FT_COMMIT_WINDOW: 1 * DAY,

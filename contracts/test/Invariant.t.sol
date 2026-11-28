@@ -28,6 +28,7 @@ contract Handler is Test {
             vm.startPrank(actor);
             usdc.approve(address(escrow), type(uint256).max);
             usdc.approve(address(court), type(uint256).max);
+            if (i >= 4) court.stake(100 * USDC);
             vm.stopPrank();
         }
     }
@@ -55,12 +56,15 @@ contract Handler is Test {
         return count == 0 ? 0 : 1 + seed % count;
     }
 
-    /// A case in the wanted state, scanning from a random start; 0 when there is none.
-    function _caseIn(uint256 seed, JudgeCourt.CaseState wanted) internal view returns (uint256) {
+    /// A case that is open for claims (seated = false) or whose court is seated (seated =
+    /// true), scanning from a random start; 0 when there is none.
+    function _caseIn(uint256 seed, bool seated) internal view returns (uint256) {
         uint256 count = court.caseCount();
         for (uint256 i = 0; i < count; i++) {
             uint256 caseId = 1 + (seed + i) % count;
-            if (court.getCase(caseId).state == wanted) return caseId;
+            JudgeCourt.Case memory c = court.getCase(caseId);
+            if (c.state != JudgeCourt.CaseState.OPEN) continue;
+            if (seated ? court.isSeated(caseId) : block.timestamp < c.drawDeadline) return caseId;
         }
         return 0;
     }
@@ -99,45 +103,41 @@ contract Handler is Test {
         _seatOpenCases(entropy);
     }
 
-    /// Most of the time, tops the pool up and seats every case that is waiting for a court,
-    /// so that runs reach commit, reveal and rulings instead of timing out in DRAWING.
+    /// Most of the time, has every Judge claim a seat on every case that is still open for
+    /// claims, so that runs reach commit, reveal and rulings instead of ending void.
     function _seatOpenCases(uint256 entropy) internal {
         if (entropy % 4 == 0) return;
-        for (uint256 i = 4; i < actors.length; i++) {
-            if (!court.inPool(actors[i]) && court.seatedCase(actors[i]) == 0) {
-                vm.prank(actors[i]);
-                court.join();
-            }
-        }
         vm.roll(block.number + 1);
-        vm.prevrandao(bytes32(entropy));
         uint256 count = court.caseCount();
         for (uint256 caseId = 1; caseId <= count; caseId++) {
-            if (court.getCase(caseId).state == JudgeCourt.CaseState.DRAWING) {
-                try court.draw(caseId) { } catch { }
+            JudgeCourt.Case memory c = court.getCase(caseId);
+            if (c.state != JudgeCourt.CaseState.OPEN || block.timestamp >= c.drawDeadline) continue;
+            for (uint256 i = 4; i < actors.length; i++) {
+                vm.prank(actors[i]);
+                try court.claimSeat(caseId) { } catch { }
             }
         }
     }
 
-    function join(uint256 actorSeed, bool backerToo) external {
+    function stake(uint256 actorSeed, uint256 amount, bool backerToo) external {
         vm.prank(backerToo ? _actor(actorSeed) : _judge(actorSeed));
-        court.join();
+        court.stake(bound(amount, 1, 60 * USDC));
     }
 
-    function leave(uint256 actorSeed) external {
+    function unstake(uint256 actorSeed, uint256 amount) external {
         vm.prank(actorSeed % 8 == 0 ? _actor(actorSeed) : _judge(actorSeed));
-        court.leave();
+        court.unstake(bound(amount, 1, 60 * USDC));
     }
 
-    function draw(uint256 caseSeed, uint256 entropy) external {
+    function claim(uint256 caseSeed, uint256 actorSeed) external {
         vm.roll(block.number + 1);
-        vm.prevrandao(bytes32(entropy));
-        uint256 caseId = _caseIn(caseSeed, JudgeCourt.CaseState.DRAWING);
-        court.draw(caseId == 0 ? _caseId(caseSeed) : caseId);
+        uint256 caseId = _caseIn(caseSeed, false);
+        vm.prank(actorSeed % 8 == 0 ? _actor(actorSeed) : _judge(actorSeed));
+        court.claimSeat(caseId == 0 ? _caseId(caseSeed) : caseId);
     }
 
     function commit(uint256 caseSeed, uint256 seat, bool pass) external {
-        uint256 caseId = _caseIn(caseSeed, JudgeCourt.CaseState.SEATED);
+        uint256 caseId = _caseIn(caseSeed, true);
         if (caseId == 0) return;
         address judge = court.getCase(caseId).judges[seat % 3];
         JudgeCourt.Vote vote = pass ? JudgeCourt.Vote.PASS : JudgeCourt.Vote.FAIL;
@@ -148,7 +148,7 @@ contract Handler is Test {
     }
 
     function reveal(uint256 caseSeed, uint256 seat) external {
-        uint256 caseId = _caseIn(caseSeed, JudgeCourt.CaseState.SEATED);
+        uint256 caseId = _caseIn(caseSeed, true);
         if (caseId == 0) return;
         address judge = court.getCase(caseId).judges[seat % 3];
         vm.prank(judge);
@@ -212,7 +212,7 @@ contract InvariantTest is Test {
 
     function setUp() public {
         usdc = new MockUSDC();
-        escrow = new CampaignEscrow(usdc, USDC, 3 days, 20 * USDC + 1, 1 days, 1 days, 1 days);
+        escrow = new CampaignEscrow(usdc, USDC, 3 days, 20 * USDC + 1, 500, 0, 1 days, 1 days, 1 days);
         court = escrow.court();
         handler = new Handler(usdc, escrow);
         targetContract(address(handler));
@@ -261,22 +261,28 @@ contract InvariantTest is Test {
         }
     }
 
-    /// Rule 19: the court holds exactly bonds, withdrawable balances and locked remainders.
+    /// Rule 19: the court holds exactly stakes, withdrawable balances and locked remainders,
+    /// and a held seat is always backed by the stake its case requires.
     function invariant_courtConservation() public view {
         assertEq(
-            usdc.balanceOf(address(court)), court.bondsHeld() + court.totalBalances() + court.sunk()
+            usdc.balanceOf(address(court)), court.stakesHeld() + court.totalBalances() + court.sunk()
         );
-        uint256 seated;
+        uint256 stakes;
+        uint256 stakers;
         uint256 balances;
         uint256 actors = handler.actorCount();
         for (uint256 i = 0; i < actors; i++) {
             address actor = handler.actors(i);
             balances += court.balanceOf(actor);
-            bool isSeated = court.seatedCase(actor) != 0;
-            if (isSeated) seated++;
-            assertFalse(isSeated && court.inPool(actor));
+            stakes += court.stakeOf(actor);
+            if (court.stakeOf(actor) > 0) stakers++;
+            uint256 seat = court.seatedCase(actor);
+            if (seat != 0) {
+                assertGe(court.stakeOf(actor), court.getCase(seat).requiredStake);
+            }
         }
-        assertEq(court.bondsHeld(), (court.poolSize() + seated) * court.judgeBond());
+        assertEq(court.stakesHeld(), stakes);
+        assertEq(court.judgeCount(), stakers);
         assertEq(court.totalBalances(), balances);
     }
 

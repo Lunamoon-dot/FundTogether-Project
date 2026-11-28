@@ -1,4 +1,4 @@
-# FundTogether — SPEC v1.0
+# FundTogether — SPEC v1.1
 
 Tài liệu chuẩn duy nhất. Mã lệch với tài liệu này là lỗi của một trong hai và phải sửa ngay.
 Mọi thay đổi luật là một phiên bản mới (v1.1, …) và có một dòng trong `DECISIONS.md`.
@@ -22,7 +22,7 @@ họ nhận là bảo đảm rằng tiền chỉ được chi khi kết quả đ
 | Thành phần | Trách nhiệm |
 | --- | --- |
 | `CampaignEscrow` | Điều khoản campaign, đóng góp, milestone, chi cho creator, hoàn tiền. Giữ toàn bộ tiền của backer. |
-| `JudgeCourt` | Pool Judge và tiền cọc, bốc tòa, commit–reveal, phán quyết, phí và phạt Judge. Do `CampaignEscrow` tạo ra trong constructor; chỉ escrow mở và chốt được vụ xét. |
+| `JudgeCourt` | Tiền cọc của Judge, lập tòa bằng vé, commit–reveal, phán quyết, phí và phạt Judge. Do `CampaignEscrow` tạo ra trong constructor; chỉ escrow mở và chốt được vụ xét. |
 | `MockUSDC` | Token thử nghiệm, ai cũng mint được. |
 | Giao diện web | Đọc trạng thái và event thẳng từ chain, gửi giao dịch bằng ví. |
 
@@ -37,12 +37,14 @@ giao dịch: hợp đồng phát chuỗi đó trong event và chỉ lưu `keccak
 | --- | --- | --- |
 | `minContribution` | Mức góp tối thiểu | 1 USDC |
 | `correctionWindow` | Thời gian nộp lại sau khi bị FAIL | 3 ngày |
-| `judgeBond` | Tiền cọc thủ tục của một Judge | 20 USDC |
-| `drawWindow` | Hạn bốc tòa kể từ khi mở vụ xét | 1 ngày |
-| `commitWindow` | Thời gian commit kể từ khi tòa được lập | 1 ngày |
+| `stakeFloor` | Mức cọc tối thiểu cho một ghế | 20 USDC |
+| `stakeRateBps` | Tỉ lệ ngân sách milestone mà mỗi ghế phải cọc | 500 (5%) |
+| `stakeMaturity` | Thời gian tiền cọc phải nằm yên trước khi vụ xét mở | 0 ở local, 1 ngày trên Arc testnet |
+| `drawWindow` | Thời gian nhận ghế kể từ khi mở vụ xét | 1 ngày |
+| `commitWindow` | Thời gian commit sau hạn nhận ghế | 1 ngày |
 | `revealWindow` | Thời gian reveal sau hạn commit | 1 ngày |
 
-Hằng số: tối đa 8 milestone; chuỗi JSON tối đa 8.192 byte; mỗi lần bốc tòa thử tối đa 48 lượt.
+Hằng số: tối đa 8 milestone; chuỗi JSON tối đa 8.192 byte.
 
 ## 4. Luật
 
@@ -65,16 +67,29 @@ Hằng số: tối đa 8 milestone; chuỗi JSON tối đa 8.192 byte; mỗi l�
 7. Phán quyết FAIL lần đầu: creator được nộp lại đúng một lần trong `correctionWindow`; bản nộp
    lại do một tòa mới xét. Không đổi được tiêu chí hay ngân sách. FAIL lần hai: `REFUNDING`
    (lý do `VERDICT_FAIL`).
-8. Tòa vô hiệu: bốc lại đúng một lần cho cùng bản nộp, loại các Judge của tòa trước. Vô hiệu
+8. Tòa vô hiệu: lập lại đúng một lần cho cùng bản nộp, loại các Judge của tòa trước. Vô hiệu
    lần hai: `REFUNDING` (lý do `PROTOCOL_FAIL`). Kết cục này không nói gì về chất lượng công việc.
 
 ### 4.3 Tòa
 
-9. Ai cũng vào được pool bằng cách nộp đúng `judgeBond`, và rút ra bất cứ lúc nào khi không
-   ngồi tòa. Một Judge ngồi tối đa một tòa tại một thời điểm.
-10. `draw` (ai cũng gọi được) chọn 3 Judge khác nhau, ngẫu nhiên đều từ pool, loại creator, mọi
-    backer của campaign đó, và Judge của tòa trước nếu là bốc lại. Không chọn đủ 3 người thì
-    giao dịch revert và có thể gọi lại ở block sau. Quá `drawWindow` mà chưa lập được tòa: vô hiệu.
+9. Ai cũng làm Judge được bằng cách nạp tiền cọc (`stake`), và rút ra bất cứ lúc nào khi không
+   giữ ghế. Một ví giữ tối đa một ghế tại một thời điểm.
+   - **9a. Cọc theo giá trị.** Mỗi vụ xét yêu cầu mỗi ghế cọc
+     `max(stakeFloor, ⌈ngân sách milestone × stakeRateBps / 10.000⌉)`. Số này được khóa khi nhận
+     ghế. Cọc nhiều hơn không thêm phiếu, không thêm vé, không tăng phí.
+   - **9b. Cọc phải có trước.** Chỉ tính tiền cọc mà lần nạp gần nhất cách lúc vụ xét mở ít nhất
+     `stakeMaturity`. Nạp thêm sau khi vụ xét mở không giúp đủ điều kiện cho vụ đó.
+10. Lập tòa bằng vé.
+    - Khi vụ xét mở, hạt giống của nó là hash của chính block mở vụ xét: lúc giao dịch chạy
+      chưa ai biết giá trị này. Từ block kế tiếp, ai cũng gọi được `fixSeed` để ghi lại nó.
+    - Vé của một ví là `keccak256(hạt giống, địa chỉ ví)`; càng nhỏ càng tốt. Vé không phụ
+      thuộc vào bất cứ thứ gì người tham gia thay đổi được sau khi vụ xét mở.
+    - Trong `drawWindow`, Judge đủ điều kiện tự gọi `claimSeat`. Khi đã đủ ba ghế, vé nhỏ hơn
+      thay thế vé lớn nhất đang giữ ghế. Hết hạn, ba vé nhỏ nhất đã nhận ghế là tòa.
+    - Không được nhận ghế: creator, mọi backer của campaign đó, Judge của tòa trước nếu là lập
+      lại, ví không đủ cọc theo 9a và 9b, ví đang giữ ghế khác.
+    - Hết hạn mà chưa đủ ba ghế, hoặc hạt giống không được ghi lại kịp khi chain còn nhớ hash
+      của block: tòa vô hiệu, không ai bị phạt.
 11. Commit: `keccak256(abi.encode(chainId, địa chỉ JudgeCourt, caseId, judge, vote, salt))`.
     `caseId` gắn duy nhất với campaign, milestone và hash bằng chứng.
 12. Reveal mở khi cả ba đã commit hoặc khi hết hạn commit, và đóng khi hết `revealWindow`.
@@ -85,10 +100,11 @@ Hằng số: tối đa 8 milestone; chuỗi JSON tối đa 8.192 byte; mỗi l�
 
 14. Tòa có phán quyết: mỗi Judge đã reveal nhận `f`, bất kể phiếu của họ là PASS hay FAIL và
     bất kể thuộc đa số hay thiểu số. Tòa vô hiệu: không ai nhận phí.
-15. Judge không reveal (kể cả không commit) mất toàn bộ `judgeBond`, trong mọi trường hợp. Số
+15. Judge đã có ghế trong tòa mà không reveal (kể cả không commit) mất phần cọc của vụ đó
+    (theo 9a), trong mọi trường hợp. Số
     tiền đó chia đều cho các Judge đã reveal của cùng tòa; phần lẻ, hoặc toàn bộ nếu không ai
     reveal, bị khóa vĩnh viễn trong `JudgeCourt`.
-16. Judge đã reveal quay lại pool với tiền cọc nguyên vẹn.
+16. Judge đã reveal giữ nguyên tiền cọc và được tự do nhận ghế khác.
 
 ### 4.5 Hoàn tiền và sổ sách
 
@@ -119,7 +135,8 @@ Milestone:  AWAITING ──submitEvidence──▶ IN_REVIEW ──PASS──▶
                ▲                            │ │
                └────── FAIL lần đầu ────────┘ └─ vô hiệu lần đầu: mở vụ xét mới, vẫn IN_REVIEW
 
-Vụ xét:     DRAWING ──draw──▶ SEATED ──settle──▶ CLOSED (PASS | FAIL | VOID)
+Vụ xét:     nhận ghế ──hết hạn, đủ 3 ghế──▶ bỏ phiếu ──settle──▶ CLOSED (PASS | FAIL | VOID)
+               └──hết hạn, thiếu ghế──settle──▶ CLOSED (VOID)
 ```
 
 ## 6. Định dạng dữ liệu off-chain
@@ -164,12 +181,20 @@ Bằng chứng là công khai. v1.0 không hỗ trợ bằng chứng riêng tư.
 ## 7. Giới hạn đã biết
 
 - Judge không có động lực tiền bạc để phán đúng, chỉ có động lực có mặt.
-- Tạo ví mới gần như miễn phí, nên một bên có thể chiếm nhiều chỗ trong pool. Chọn ngẫu nhiên
-  đều không chống được điều đó. Creator chỉ bị loại theo ví đã dùng để tạo campaign và để góp.
-- Nguồn ngẫu nhiên là `prevrandao` và `blockhash`; người gọi `draw` chọn được thời điểm gọi.
-  Chỉ phù hợp chain local. **Trên Arc `prevrandao` luôn bằng 0** (đã kiểm trên testnet), nên ai
-  cũng tính trước được kết quả bốc ở từng block và chỉ gọi `draw` khi có lợi. Phải thay cách
-  bốc trước khi có tiền thật.
+- **Một người nhiều ví (Sybil).** Vé chia đều theo ví, không theo người. Cọc theo giá trị buộc
+  mỗi ví phải khóa vốn tỉ lệ với số tiền đang xét, nhưng vốn đó được trả lại nguyên vẹn nếu ví
+  có reveal: nó nâng lượng vốn cần có, không làm tấn công tốn tiền. Ai nắm phần lớn số ví đủ
+  điều kiện *và có nhận ghế* thì nắm tòa. Creator chỉ bị loại theo ví đã dùng để tạo campaign
+  và để góp.
+- **Judge phải chủ động nhận ghế.** Ví tốt không nhận ghế thì ghế về tay ví khác. Tòa chỉ
+  trung thực khi đủ Judge trung thực theo dõi và nhận ghế trong `drawWindow`.
+- **Hạt giống là hash của block.** Người gọi không tính trước hay chọn lại được, nhưng bên tạo
+  block (validator) có thể ảnh hưởng. Trên Arc, validator là các tổ chức được cấp phép.
+- **Hạt giống phải được ghi lại kịp.** EVM nhớ hash của 256 block; chain có EIP-2935 (Arc có)
+  nhớ khoảng 8.000 block, trên Arc là chừng 70 phút. Quá hạn đó mà chưa ai gọi `fixSeed` thì
+  tòa vô hiệu. Giao diện nhắc chốt ngay sau khi nộp bằng chứng.
+- Sau khi hạt giống được ghi, ai cũng tính được vé của mọi ví, tức biết trước ai có thể ngồi
+  tòa trước khi họ bỏ phiếu.
 - Hash chứng minh chuỗi bằng chứng không đổi; không chứng minh nội dung đúng, và không bảo đảm
   đường dẫn trong đó còn sống.
 - Ba Judge thông đồng không reveal thì cả ba mất cọc nhưng tòa vô hiệu; hai lần như vậy làm

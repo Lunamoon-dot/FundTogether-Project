@@ -21,3 +21,7 @@ ngoài phạm vi.
 | 14 | 29/11/2026 | Mạng triển khai: Arc (của Circle). Testnet trước (chain 5042002). | Lựa chọn của chủ dự án. USDC là token gốc và có giao diện ERC-20 6 số thập phân tại `0x3600…0000`. |
 | 15 | 29/11/2026 | Hợp đồng ghi lại số block chứa mô tả và bằng chứng (`textBlocks`). | RPC công khai của Arc từ chối quét log trên khoảng rộng (đã thử: 10.000 block bị từ chối). Giao diện lấy đúng block cần thiết, vẫn không cần server. |
 | 16 | 29/11/2026 | Salt của phiếu kín được suy ra từ chữ ký của ví trên một thông điệp cố định; không lưu gì trong trình duyệt. | Mất dữ liệu trình duyệt không còn làm Judge mất cọc. Ví ký không tất định (một số ví hợp đồng) không làm Judge được. |
+| 17 | 29/11/2026 | SPEC v1.1: cọc theo giá trị milestone, `max(sàn, tỉ lệ × ngân sách)`, và phải có trước khi vụ xét mở. | Lấy lại từ bản cũ (Spec V1 mục 5.2, nguyên tắc P07 và P09) mà v1.0 đã bỏ sót. |
+| 18 | 29/11/2026 | SPEC v1.1: lập tòa bằng vé. Hạt giống là hash của block mở vụ xét; ba vé nhỏ nhất tự nhận ghế trong hạn. Bỏ pool và hàm `draw`. | Bản cũ yêu cầu chốt danh sách trước khi có số ngẫu nhiên (mục 6.1, 6.3). Cách bốc của v1.0 tính trước được trên Arc vì `prevrandao` = 0. Vé không phụ thuộc thứ tự hay kích thước pool nên không lái được bằng cách vào/ra pool, và không cần giới hạn số người đăng ký như bản cũ. |
+| 19 | 29/11/2026 | Gọi vốn theo chu kỳ (từng milestone) để sau. | Quyết định của chủ dự án. Hiện làm được bằng chuỗi campaign một milestone. |
+

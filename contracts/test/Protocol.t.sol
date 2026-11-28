@@ -158,7 +158,7 @@ contract ProtocolTest is Base {
         CampaignEscrow.Milestone memory m = escrow.getMilestones(id)[0];
         assertEq(uint8(m.state), uint8(CampaignEscrow.MilestoneState.AWAITING));
         assertEq(m.deadline, block.timestamp + 3 * DAY);
-        assertTrue(court.inPool(first[0])); // Judges who revealed are back in the pool
+        assertEq(court.seatedCase(first[0]), 0); // Judges who revealed are free again
 
         _runCourt(_submit(id), _allPass());
         escrow.settle(id);
@@ -201,7 +201,7 @@ contract ProtocolTest is Base {
         assertEq(escrow.getCampaign(id).judgePaid, 0); // a void court earns no fee
         assertEq(court.balanceOf(first[0]), BOND / 2); // present Judges share the forfeited bond
         assertEq(court.balanceOf(first[1]), BOND / 2);
-        assertFalse(court.inPool(first[2]));
+        assertEq(court.stakeOf(first[2]), STAKE - BOND);
 
         address[3] memory second = _runCourt(secondCase, _allPass());
         for (uint256 i = 0; i < 3; i++) {
@@ -224,26 +224,29 @@ contract ProtocolTest is Base {
         CampaignEscrow.Campaign memory c = escrow.getCampaign(id);
         assertEq(uint8(c.endReason), uint8(CampaignEscrow.EndReason.PROTOCOL_FAIL));
         assertEq(c.refundPool, 1000 * USDC);
-        assertEq(court.sunk(), 6 * BOND); // rule 15: nobody revealed, bonds are locked
-        assertEq(court.poolSize(), 0);
+        assertEq(court.sunk(), 6 * BOND); // rule 15: nobody revealed, the stakes are locked
+        assertEq(court.stakesHeld(), 6 * (STAKE - BOND));
     }
 
-    /// Rules 10, 8: no court can be drawn from an empty pool; the draw deadline is an exit.
+    /// Rules 10, 8: without Judges no court forms; the claim deadline is an exit.
     function test_noJudges_drawTimesOutTwice() public {
         for (uint256 i = 0; i < judges.length; i++) {
             vm.prank(judges[i]);
-            court.leave();
+            court.unstake(STAKE);
         }
         uint256 id = _createFunded();
         uint256 caseId = _submit(id);
-        vm.expectRevert(JudgeCourt.NotEnoughEligibleJudges.selector);
-        court.draw(caseId);
+        vm.roll(block.number + 1);
+        vm.prank(judges[0]);
+        vm.expectRevert(JudgeCourt.StakeTooLow.selector);
+        court.claimSeat(caseId);
         vm.expectRevert(CampaignEscrow.NothingToSettle.selector);
         escrow.settle(id);
 
         vm.warp(block.timestamp + DAY);
+        vm.prank(judges[0]);
         vm.expectRevert(JudgeCourt.DrawClosed.selector);
-        court.draw(caseId);
+        court.claimSeat(caseId);
         escrow.settle(id);
         vm.warp(block.timestamp + DAY);
         escrow.settle(id);
@@ -252,65 +255,156 @@ contract ProtocolTest is Base {
 
     // -------------------------------------------------------------- 4.3 court
 
-    /// Rule 9.
-    function test_pool_joinAndLeave() public {
+    /// Rule 9: stake goes in and out freely while no seat is held.
+    function test_stake_andUnstake() public {
         address judge = judges[0];
         vm.startPrank(judge);
-        vm.expectRevert(JudgeCourt.AlreadyJudge.selector);
-        court.join();
+        vm.expectRevert(JudgeCourt.ZeroAmount.selector);
+        court.stake(0);
         uint256 before = usdc.balanceOf(judge);
-        court.leave();
-        assertEq(usdc.balanceOf(judge) - before, BOND);
-        vm.expectRevert(JudgeCourt.NotInPool.selector);
-        court.leave();
+        court.unstake(STAKE);
+        assertEq(usdc.balanceOf(judge) - before, STAKE);
+        assertEq(court.judgeCount(), judges.length - 1);
+        vm.expectRevert(JudgeCourt.InsufficientStake.selector);
+        court.unstake(1);
         vm.stopPrank();
     }
 
-    /// Rule 9: a seated Judge cannot leave or join again.
-    function test_seatedJudge_cannotLeave() public {
+    /// Rule 9: a seat locks the stake and excludes other seats.
+    function test_seatedJudge_cannotUnstake() public {
         uint256 id = _createFunded();
         address[3] memory seated = _draw(_submit(id));
-        vm.startPrank(seated[0]);
-        vm.expectRevert(JudgeCourt.NotInPool.selector);
-        court.leave();
-        vm.expectRevert(JudgeCourt.AlreadyJudge.selector);
-        court.join();
+        vm.prank(seated[0]);
+        vm.expectRevert(JudgeCourt.StakeLocked.selector);
+        court.unstake(1);
+    }
+
+    /// Rule 9a: the stake a case needs follows the value it decides.
+    function test_requiredStake_followsMilestoneValue() public {
+        assertEq(court.requiredStakeFor(600 * USDC), 30 * USDC);
+        assertEq(court.requiredStakeFor(400 * USDC), 20 * USDC);
+        assertEq(court.requiredStakeFor(100 * USDC), 20 * USDC); // the floor
+        assertEq(court.requiredStakeFor(600 * USDC + 1), 30 * USDC + 1); // rounds up
+
+        vm.startPrank(judges[0]);
+        court.unstake(STAKE - 25 * USDC);
+        vm.stopPrank();
+        uint256 caseId = _submit(_createFunded());
+        assertEq(court.getCase(caseId).requiredStake, 30 * USDC);
+        vm.roll(block.number + 1);
+        vm.prank(judges[0]);
+        vm.expectRevert(JudgeCourt.StakeTooLow.selector); // 25 is enough for the floor only
+        court.claimSeat(caseId);
+    }
+
+    /// Rule 9b: stake added once a case is open, or too recently before it, does not count.
+    function test_recentStake_isNotEligible() public {
+        address late = makeAddr("late");
+        _fundAccount(late);
+        vm.prank(late);
+        court.stake(STAKE);
+        vm.warp(block.timestamp + DAY - 1); // one second short of mature
+        uint256 caseId = _submit(_createFunded());
+        vm.roll(block.number + 1);
+        vm.warp(block.timestamp + 2);
+        vm.prank(late);
+        vm.expectRevert(JudgeCourt.StakeTooRecent.selector);
+        court.claimSeat(caseId);
+
+        vm.startPrank(judges[0]); // topping up restarts the clock
+        court.stake(1);
+        vm.expectRevert(JudgeCourt.StakeTooRecent.selector);
+        court.claimSeat(caseId);
         vm.stopPrank();
     }
 
-    /// Rule 10: the creator and backers are never seated on their own campaign.
-    function test_draw_excludesCreatorAndBackers() public {
-        for (uint256 i = 3; i < judges.length; i++) {
-            vm.prank(judges[i]);
-            court.leave();
-        }
-        vm.prank(creator);
-        court.join();
-        vm.prank(alice);
-        court.join();
-        vm.prank(bob);
-        court.join();
-
-        uint256 id = _createFunded();
-        address[3] memory seated = _draw(_submit(id));
+    /// Rule 10: the creator and backers cannot sit on their own campaign.
+    function test_claim_excludesCreatorAndBackers() public {
+        address[3] memory conflicted = [creator, alice, bob];
         for (uint256 i = 0; i < 3; i++) {
-            assertTrue(seated[i] != creator && seated[i] != alice && seated[i] != bob);
-            assertTrue(seated[i] != seated[(i + 1) % 3]);
+            vm.prank(conflicted[i]);
+            court.stake(STAKE);
+        }
+        vm.warp(block.timestamp + DAY + 1);
+        uint256 caseId = _submit(_createFunded());
+        vm.roll(block.number + 1);
+        for (uint256 i = 0; i < 3; i++) {
+            vm.prank(conflicted[i]);
+            vm.expectRevert(JudgeCourt.Conflicted.selector);
+            court.claimSeat(caseId);
         }
     }
 
-    /// Rule 10: with only conflicted or excluded Judges available, no court forms.
-    function test_draw_revertsWithoutThreeEligible() public {
-        for (uint256 i = 2; i < judges.length; i++) {
-            vm.prank(judges[i]);
-            court.leave();
+    /// Rule 10: the three lowest tickets sit, whatever the order of the claims.
+    function test_lowestTicketsSit_whateverTheClaimOrder() public {
+        uint256 caseId = _submit(_createFunded());
+        vm.expectRevert(JudgeCourt.SeedUnavailable.selector); // not before the next block
+        court.fixSeed(caseId);
+        vm.roll(block.number + 1);
+        court.fixSeed(caseId);
+
+        // Sort the six Judges by ticket, best first.
+        address[] memory order = new address[](judges.length);
+        for (uint256 i = 0; i < judges.length; i++) {
+            order[i] = judges[i];
         }
-        vm.prank(alice);
-        court.join();
+        for (uint256 i = 0; i < order.length; i++) {
+            for (uint256 j = i + 1; j < order.length; j++) {
+                if (court.ticketOf(caseId, order[j]) < court.ticketOf(caseId, order[i])) {
+                    (order[i], order[j]) = (order[j], order[i]);
+                }
+            }
+        }
+        // Claim worst first: every better ticket pushes the worst seat out.
+        for (uint256 i = order.length; i > 0; i--) {
+            vm.prank(order[i - 1]);
+            court.claimSeat(caseId);
+        }
+        vm.prank(order[5]);
+        vm.expectRevert(JudgeCourt.TicketTooHigh.selector);
+        court.claimSeat(caseId);
+
+        for (uint256 i = 0; i < 3; i++) {
+            assertEq(court.seatedCase(order[i]), caseId);
+            assertEq(court.seatedCase(order[i + 3]), 0); // displaced Judges are free again
+        }
+        vm.prank(order[0]);
+        vm.expectRevert(JudgeCourt.CourtNotSeated.selector); // voting waits for the deadline
+        court.commit(caseId, bytes32(uint256(1)));
+    }
+
+    /// Rule 10: a seed that was never fixed in time seats nobody.
+    function test_seedExpires_caseEndsVoid() public {
         uint256 id = _createFunded();
         uint256 caseId = _submit(id);
-        vm.expectRevert(JudgeCourt.NotEnoughEligibleJudges.selector);
-        court.draw(caseId);
+        vm.roll(block.number + 300); // past what the EVM remembers, no history contract here
+        vm.prank(judges[0]);
+        vm.expectRevert(JudgeCourt.SeedUnavailable.selector);
+        court.claimSeat(caseId);
+        vm.warp(court.getCase(caseId).drawDeadline);
+        escrow.settle(id);
+        assertEq(uint8(court.getCase(caseId).outcome), uint8(JudgeCourt.Outcome.VOID));
+    }
+
+    /// Rule 10: fewer than three claims is a void court, and nobody is penalised.
+    function test_tooFewClaims_voidsWithoutPenalty() public {
+        uint256 id = _createFunded();
+        uint256 caseId = _submit(id);
+        vm.roll(block.number + 1);
+        for (uint256 i = 0; i < 2; i++) {
+            vm.prank(judges[i]);
+            court.claimSeat(caseId);
+        }
+        vm.warp(court.getCase(caseId).drawDeadline);
+        vm.prank(judges[0]);
+        vm.expectRevert(JudgeCourt.CourtNotSeated.selector);
+        court.commit(caseId, bytes32(uint256(1)));
+        escrow.settle(id);
+
+        assertEq(uint8(court.getCase(caseId).outcome), uint8(JudgeCourt.Outcome.VOID));
+        assertEq(court.seatedCase(judges[0]), 0);
+        assertEq(court.stakeOf(judges[0]), STAKE);
+        assertEq(court.sunk(), 0);
     }
 
     /// Rules 11, 12.
@@ -391,8 +485,8 @@ contract ProtocolTest is Base {
         assertEq(court.balanceOf(seated[0]), FEE + BOND / 2);
         assertEq(court.balanceOf(seated[1]), FEE + BOND / 2);
         assertEq(court.balanceOf(seated[2]), 0);
-        assertFalse(court.inPool(seated[2]));
-        assertTrue(court.inPool(seated[0]));
+        assertEq(court.stakeOf(seated[2]), STAKE - BOND);
+        assertEq(court.stakeOf(seated[0]), STAKE);
         assertEq(escrow.getCampaign(id).judgePaid, 2 * FEE);
         assertEq(escrow.getCampaign(id).creatorCredited, 600 * USDC - 2 * FEE);
     }
@@ -408,7 +502,7 @@ contract ProtocolTest is Base {
         );
         escrow.settle(id);
         assertEq(court.balanceOf(seated[2]), FEE);
-        assertTrue(court.inPool(seated[2]));
+        assertEq(court.stakeOf(seated[2]), STAKE);
 
         uint256 before = usdc.balanceOf(seated[2]);
         vm.startPrank(seated[2]);
@@ -421,12 +515,12 @@ contract ProtocolTest is Base {
 
     /// Rule 15: an odd forfeited amount leaves its remainder locked.
     function test_forfeitedBond_remainderIsSunk() public {
-        CampaignEscrow odd = new CampaignEscrow(usdc, USDC, 3 * DAY, BOND + 1, DAY, DAY, DAY);
+        CampaignEscrow odd = new CampaignEscrow(usdc, USDC, 3 * DAY, BOND + 1, 0, 0, DAY, DAY, DAY);
         JudgeCourt oddCourt = odd.court();
         for (uint256 i = 0; i < 3; i++) {
             vm.startPrank(judges[i]);
             usdc.approve(address(oddCourt), type(uint256).max);
-            oddCourt.join();
+            oddCourt.stake(BOND + 1);
             vm.stopPrank();
         }
         uint256[] memory budgets = new uint256[](1);
@@ -445,7 +539,11 @@ contract ProtocolTest is Base {
         odd.submitEvidence(id, "e");
 
         vm.roll(block.number + 1);
-        oddCourt.draw(1);
+        for (uint256 i = 0; i < 3; i++) {
+            vm.prank(judges[i]);
+            oddCourt.claimSeat(1);
+        }
+        vm.warp(oddCourt.getCase(1).drawDeadline);
         address[3] memory seated = oddCourt.getCase(1).judges;
         for (uint256 i = 0; i < 2; i++) {
             bytes32 commitment =
@@ -465,7 +563,7 @@ contract ProtocolTest is Base {
         assertEq(oddCourt.balanceOf(seated[0]), FEE + BOND / 2);
         assertEq(
             usdc.balanceOf(address(oddCourt)),
-            oddCourt.bondsHeld() + oddCourt.totalBalances() + oddCourt.sunk()
+            oddCourt.stakesHeld() + oddCourt.totalBalances() + oddCourt.sunk()
         );
     }
 
@@ -487,7 +585,7 @@ contract ProtocolTest is Base {
         uint256 id = _createFunded();
 
         vm.expectRevert(JudgeCourt.NotEscrow.selector);
-        court.openCase(id, 0, bytes32(0), 0, 0);
+        court.openCase(id, 0, bytes32(0), 0, 0, 0);
 
         vm.prank(alice);
         vm.expectRevert(CampaignEscrow.NotCreator.selector);

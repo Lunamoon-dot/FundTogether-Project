@@ -10,7 +10,9 @@ import { CampaignEscrow } from "../src/CampaignEscrow.sol";
 ///
 /// Environment:
 ///   FT_TOKEN            address of the USDC ERC-20 (6 decimals)
-///   FT_MIN_CONTRIBUTION, FT_JUDGE_BOND                  in token base units
+///   FT_MIN_CONTRIBUTION, FT_STAKE_FLOOR                 in token base units
+///   FT_STAKE_RATE_BPS   share of a milestone budget each Judge must stake, in basis points
+///   FT_STAKE_MATURITY   seconds a stake must age before it counts
 ///   FT_CORRECTION_WINDOW, FT_DRAW_WINDOW, FT_COMMIT_WINDOW, FT_REVEAL_WINDOW   in seconds
 contract DeployPublic is Script {
     function run() external {
@@ -22,7 +24,9 @@ contract DeployPublic is Script {
             IERC20(token),
             vm.envUint("FT_MIN_CONTRIBUTION"),
             uint64(vm.envUint("FT_CORRECTION_WINDOW")),
-            vm.envUint("FT_JUDGE_BOND"),
+            vm.envUint("FT_STAKE_FLOOR"),
+            vm.envUint("FT_STAKE_RATE_BPS"),
+            uint64(vm.envUint("FT_STAKE_MATURITY")),
             uint64(vm.envUint("FT_DRAW_WINDOW")),
             uint64(vm.envUint("FT_COMMIT_WINDOW")),
             uint64(vm.envUint("FT_REVEAL_WINDOW"))

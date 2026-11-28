@@ -5,6 +5,7 @@ import { abis, addresses, publicClient } from './chain'
 
 export const CampaignState = { FUNDING: 1, ACTIVE: 2, COMPLETED: 3, REFUNDING: 4 } as const
 export const MilestoneState = { AWAITING: 0, IN_REVIEW: 1, PAID: 2 } as const
+/** Derived from the contract's OPEN/CLOSED and the clock: claiming seats, voting, closed. */
 export const CaseState = { DRAWING: 1, SEATED: 2, CLOSED: 3 } as const
 export const Vote = { NONE: 0, PASS: 1, FAIL: 2 } as const
 export const Outcome = { NONE: 0, PASS: 1, FAIL: 2, VOID: 3 } as const
@@ -58,6 +59,13 @@ export type Case = {
   milestoneId: bigint
   fee: bigint
   excludedCaseId: bigint
+  requiredStake: bigint
+  seed: Hex
+  seats: number
+  tickets: bigint[]
+  openedAt: bigint
+  /** This account's ticket, once the seed is fixed; lower is better. */
+  myTicket: bigint | null
   state: number
   outcome: number
   drawDeadline: bigint
@@ -73,10 +81,19 @@ export type Snapshot = {
   now: bigint
   campaigns: Campaign[]
   cases: Case[]
-  pool: Address[]
-  judgeBond: bigint
+  judgeCount: bigint
+  stakeFloor: bigint
+  stakeRateBps: bigint
+  stakeMaturity: bigint
   minContribution: bigint
-  me: { address: Address; token: bigint; inPool: boolean; seatedCase: bigint; courtBalance: bigint }
+  me: {
+    address: Address
+    token: bigint
+    stake: bigint
+    stakedSince: bigint
+    seatedCase: bigint
+    courtBalance: bigint
+  }
 }
 
 const escrow = { address: addresses.escrow, abi: abis.escrow } as const
@@ -111,12 +128,15 @@ function escrowLogsAt(blockNumber: bigint): Promise<any[]> {
 }
 
 export async function loadSnapshot(me: Address): Promise<Snapshot> {
-  const [block, campaignCount, caseCount, poolSize, judgeBond, minContribution] = await Promise.all([
+  const [block, campaignCount, caseCount, judgeCount, stakeFloor, stakeRateBps, stakeMaturity, minContribution] =
+    await Promise.all([
     publicClient.getBlock(),
     read(escrow, 'campaignCount'),
     read(court, 'caseCount'),
-    read(court, 'poolSize'),
-    read(court, 'judgeBond'),
+    read(court, 'judgeCount'),
+    read(court, 'stakeFloor'),
+    read(court, 'stakeRateBps'),
+    read(court, 'stakeMaturity'),
     read(escrow, 'minContribution'),
   ])
 
@@ -154,15 +174,21 @@ export async function loadSnapshot(me: Address): Promise<Snapshot> {
     }),
   )
 
+  const ZERO_SEED = `0x${'0'.repeat(64)}`
   const cases = await Promise.all(
-    range(caseCount).map(async (id): Promise<Case> => ({ id, ...(await read(court, 'getCase', [id])) })),
+    range(caseCount).map(async (id): Promise<Case> => {
+      const raw = await read(court, 'getCase', [id])
+      const seated = raw.seats === 3 && block.timestamp >= raw.drawDeadline
+      const state = raw.state === 2 ? CaseState.CLOSED : seated ? CaseState.SEATED : CaseState.DRAWING
+      const claimable = raw.state === 1 && block.timestamp < raw.drawDeadline && raw.seed !== ZERO_SEED
+      const myTicket = claimable ? ((await read(court, 'ticketOf', [id, me])) as bigint) : null
+      return { id, ...raw, tickets: [...raw.tickets], judges: [...raw.judges], state, myTicket }
+    }),
   )
-  const pool = (await Promise.all(
-    range(poolSize).map((i) => read(court, 'poolAt', [i - 1n])),
-  )) as Address[]
-  const [token, inPool, seatedCase, courtBalance] = await Promise.all([
+  const [token, stake, stakedSince, seatedCase, courtBalance] = await Promise.all([
     publicClient.readContract({ address: addresses.token, abi: abis.token, functionName: 'balanceOf', args: [me] }),
-    read(court, 'inPool', [me]),
+    read(court, 'stakeOf', [me]),
+    read(court, 'stakedSince', [me]),
     read(court, 'seatedCase', [me]),
     read(court, 'balanceOf', [me]),
   ])
@@ -171,10 +197,12 @@ export async function loadSnapshot(me: Address): Promise<Snapshot> {
     now: block.timestamp,
     campaigns,
     cases,
-    pool,
-    judgeBond,
+    judgeCount,
+    stakeFloor,
+    stakeRateBps,
+    stakeMaturity,
     minContribution,
-    me: { address: me, token: token as bigint, inPool, seatedCase, courtBalance },
+    me: { address: me, token: token as bigint, stake, stakedSince: BigInt(stakedSince), seatedCase, courtBalance },
   }
 }
 
@@ -194,7 +222,7 @@ export function useSnapshot(me: Address) {
       }
     } catch (cause) {
       if (ticket === latest.current) {
-        setError('Không đọc được chain tại 127.0.0.1:8545. Hãy chạy `npm run dev` ở thư mục gốc.')
+        setError('Không đọc được chain. Kiểm tra kết nối mạng, hoặc chạy `npm run dev` nếu đang dùng chain local.')
         console.error(cause)
       }
     }
@@ -242,6 +270,29 @@ export function canSettle(campaign: Campaign, cases: Case[], now: bigint): boole
   if (milestone.state === MilestoneState.AWAITING) return now >= milestone.deadline
   const current = cases.find((c) => c.id === milestone.caseId)
   if (!current) return false
-  if (current.state === CaseState.DRAWING) return now >= current.drawDeadline
+  if (current.state === CaseState.DRAWING) return now >= current.drawDeadline // fewer than three seats: void
   return current.state === CaseState.SEATED && (current.reveals === 3 || now >= current.revealDeadline)
+}
+
+/** Stake each Judge must hold to sit on a case about this much money. */
+export function requiredStake(snap: Snapshot, value: bigint): bigint {
+  const byValue = (value * snap.stakeRateBps + 9999n) / 10000n
+  return byValue > snap.stakeFloor ? byValue : snap.stakeFloor
+}
+
+/** Why this account cannot claim a seat on the case right now, or null when it can. */
+export function claimBlocker(snap: Snapshot, c: Case, campaign: Campaign | undefined): string | null {
+  const me = snap.me
+  if (me.seatedCase !== 0n) return me.seatedCase === c.id ? 'Bạn đang giữ một ghế ở vụ này.' : 'Bạn đang giữ ghế ở một vụ khác.'
+  if (me.stake < c.requiredStake) return 'Tiền cọc của bạn thấp hơn mức vụ này yêu cầu.'
+  if (me.stakedSince + snap.stakeMaturity > c.openedAt) return 'Tiền cọc của bạn được nạp quá gần lúc vụ này mở.'
+  if (campaign && (campaign.creator === me.address || campaign.myContribution > 0n)) {
+    return 'Bạn là creator hoặc backer của campaign này.'
+  }
+  const previous = snap.cases.find((x) => x.id === c.excludedCaseId)
+  if (previous?.judges.slice(0, previous.seats).includes(me.address)) return 'Bạn đã ngồi tòa trước của vụ này.'
+  if (c.myTicket !== null && c.seats === 3 && c.myTicket >= c.tickets.reduce((a, b) => (a > b ? a : b))) {
+    return 'Vé của bạn không tốt hơn ba vé đang giữ ghế.'
+  }
+  return null
 }

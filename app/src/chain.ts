@@ -180,6 +180,9 @@ export async function send(from: Address, call: Call): Promise<TransactionReceip
     const hash = await wallet.writeContract(request as never)
     const receipt = await publicClient.waitForTransactionReceipt({ hash })
     if (receipt.status !== 'success') throw new Error('Giao dịch bị revert')
+    // A local chain only mines when asked; a live one keeps moving. A case's seed is the hash
+    // of the block that opened it and is readable from the next block on.
+    if (isLocal) await publicClient.request({ method: 'evm_mine' as never, params: [] as never })
     return receipt
   } catch (error) {
     throw new Error(explain(error))
@@ -215,10 +218,18 @@ const ERRORS: Record<string, string> = {
   SubmissionClosed: 'Đã quá hạn nộp bằng chứng.',
   NothingToSettle: 'Chưa có gì để chốt: chưa tới hạn, hoặc tòa chưa xong.',
   NothingToClaim: 'Không có khoản nào để nhận.',
-  AlreadyJudge: 'Ví này đã ở trong pool hoặc đang ngồi tòa.',
-  NotInPool: 'Ví này không ở trong pool (hoặc đang ngồi tòa).',
-  DrawClosed: 'Đã quá hạn bốc tòa.',
-  NotEnoughEligibleJudges: 'Chưa chọn được 3 Judge hợp lệ. Thử lại, hoặc cần thêm Judge trong pool.',
+  ZeroAmount: 'Số tiền phải lớn hơn 0.',
+  StakeLocked: 'Bạn đang giữ một ghế nên tiền cọc đang bị khóa.',
+  InsufficientStake: 'Số rút lớn hơn tiền cọc bạn đang có.',
+  WrongCaseState: 'Vụ xét này đã đóng.',
+  DrawClosed: 'Đã hết hạn nhận ghế.',
+  SeedUnavailable: 'Chưa có số ngẫu nhiên cho vụ xét này: chờ block kế tiếp, hoặc đã quá muộn để chốt.',
+  AlreadySeated: 'Bạn đang giữ ghế ở một vụ xét.',
+  StakeTooLow: 'Tiền cọc của bạn thấp hơn mức vụ này yêu cầu.',
+  StakeTooRecent: 'Tiền cọc của bạn được nạp quá gần lúc vụ này mở nên chưa được tính.',
+  Conflicted: 'Bạn không được xét vụ này: là creator, backer, hoặc đã ngồi tòa trước của nó.',
+  TicketTooHigh: 'Vé của bạn không tốt hơn ba vé đang giữ ghế.',
+  CourtNotSeated: 'Tòa chưa được lập: chờ hết hạn nhận ghế và đủ ba ghế.',
   NotSeated: 'Ví này không ngồi tòa của vụ xét này.',
   CommitClosed: 'Đã hết hạn commit.',
   AlreadyCommitted: 'Bạn đã commit rồi.',
