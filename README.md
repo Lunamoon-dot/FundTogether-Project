@@ -14,7 +14,7 @@ milestone, sau khi một tòa 3 Judge chọn ngẫu nhiên bỏ phiếu PASS cho
 | G0 | SPEC v1.0 và nhật ký quyết định | Xong |
 | G1 | Hai hợp đồng lõi, test theo từng luật, invariant test | Xong |
 | G2 | Giao diện web đọc thẳng từ chain, một lệnh khởi động | Xong (chưa bấm thử từng nút trong trình duyệt) |
-| G3 | Mô hình giải tích, mô phỏng, đo gas | Chưa bắt đầu |
+| G3 | Mô hình giải tích, mô phỏng, đo gas | Xong: [`research/FINDINGS.md`](research/FINDINGS.md) |
 | G4 | Thử nghiệm với người thật | Chưa bắt đầu |
 
 ## Chạy
@@ -41,5 +41,6 @@ contracts/   src/CampaignEscrow.sol · src/JudgeCourt.sol · src/MockUSDC.sol
              script/Deploy.s.sol
 app/         React + viem; đọc trạng thái và event thẳng từ chain
              scripts/seed.mjs (kịch bản đầu-cuối, cũng là dữ liệu mẫu)
+research/    model.py (công thức đóng) · sim.py (mô phỏng) · run.py · FINDINGS.md
 dev/         start.mjs (một lệnh khởi động) · test.mjs
 ```
