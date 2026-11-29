@@ -60,6 +60,15 @@ abstract contract Base is Test {
 
     /// Two milestones of 600 and 400 USDC, goal 1,000, Judge fee 1%, 7 days to submit.
     function _create() internal returns (uint256 id) {
+        return _createWith(0);
+    }
+
+    /// The same campaign funded by milestone, each later round open for five days.
+    function _createStaged() internal returns (uint256 id) {
+        return _createWith(5 * DAY);
+    }
+
+    function _createWith(uint64 roundWindow) internal returns (uint256 id) {
         uint256[] memory budgets = new uint256[](2);
         budgets[0] = 600 * USDC;
         budgets[1] = 400 * USDC;
@@ -68,7 +77,13 @@ abstract contract Base is Test {
         windows[1] = 7 * DAY;
         vm.prank(creator);
         id = escrow.createCampaign(
-            1000 * USDC, uint64(block.timestamp) + 30 * DAY, RATE, budgets, windows, "{terms}"
+            1000 * USDC,
+            uint64(block.timestamp) + 30 * DAY,
+            roundWindow,
+            RATE,
+            budgets,
+            windows,
+            "{terms}"
         );
     }
 

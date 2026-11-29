@@ -24,13 +24,14 @@ const EVIDENCE_TYPES = ['GIT_COMMIT', 'GIT_TAG', 'RELEASE_ARTIFACT', 'DOCUMENT',
 export function CampaignDetail({ ctx, campaign }: { ctx: Ctx; campaign: Campaign }) {
   const { snap, me, busy, run } = ctx
   const isCreator = campaign.creator === me
-  const missing = campaign.goal - campaign.raised
+  const missing = campaign.fundingGap
+  const staged = campaign.roundWindow > 0n
   const fundingOpen = campaign.state === CampaignState.FUNDING && snap.now < campaign.fundingDeadline
   const [amount, setAmount] = useState('')
   const owedToCreator = campaign.creatorCredited - campaign.creatorWithdrawn
   const myRefund =
-    campaign.state === CampaignState.REFUNDING && campaign.raised > 0n
-      ? (campaign.myContribution * campaign.refundPool) / campaign.raised
+    campaign.state === CampaignState.REFUNDING && campaign.roundRaised > 0n
+      ? (campaign.myRoundContribution * campaign.refundPool) / campaign.roundRaised
       : 0n
 
   const contribute = () =>
@@ -88,10 +89,23 @@ export function CampaignDetail({ ctx, campaign }: { ctx: Ctx; campaign: Campaign
           </div>
         </div>
 
-        {campaign.state === CampaignState.FUNDING && (
+        <p className="muted">
+          {staged
+            ? `Gọi vốn theo từng milestone: mỗi milestone có một vòng góp riêng, mở sau khi milestone trước đã được nghiệm thu (${Number(campaign.roundWindow) / 86400} ngày mỗi vòng).`
+            : 'Gọi vốn một lần cho cả campaign; tiền được chi dần theo từng milestone.'}
+        </p>
+        {campaign.state === CampaignState.FUNDING && !staged && (
           <p className="muted">
             Hạn gọi vốn: {timeLeft(snap.now, campaign.fundingDeadline)}. Phải đủ goal thì campaign mới bắt đầu;
             không đủ thì mọi người nhận lại 100%.
+          </p>
+        )}
+        {campaign.state === CampaignState.FUNDING && staged && (
+          <p className="muted">
+            Vòng góp cho milestone {campaign.current + 1}: đã có {usdc(campaign.roundRaised)} trên{' '}
+            {usdc(campaign.milestones[campaign.current].budget)} {SYMBOL}. Hạn:{' '}
+            {timeLeft(snap.now, campaign.fundingDeadline)}. Đủ thì creator bắt đầu làm milestone này; không đủ thì
+            vòng này hoàn 100% và campaign dừng, các milestone đã nghiệm thu không bị ảnh hưởng.
           </p>
         )}
         {fundingOpen && (
@@ -114,8 +128,9 @@ export function CampaignDetail({ ctx, campaign }: { ctx: Ctx; campaign: Campaign
         {campaign.state === CampaignState.REFUNDING && (
           <div className="callout red">
             <b>Campaign kết thúc và hoàn tiền.</b> Lý do: {END_REASONS[campaign.endReason]}. Quỹ hoàn:{' '}
-            {usdc(campaign.refundPool)} {SYMBOL}.
-            {campaign.myContribution > 0n && (
+            {usdc(campaign.refundPool)} {SYMBOL}
+            {staged && ' (chia cho người đã góp vào vòng của milestone đang dở; tiền các vòng trước đã trả cho milestone đã nghiệm thu)'}.
+            {campaign.myRoundContribution > 0n && (
               <div className="row">
                 {campaign.myRefundClaimed ? (
                   <span>Bạn đã nhận phần hoàn của mình.</span>
@@ -202,7 +217,14 @@ function MilestoneCard({ ctx, campaign, index }: { ctx: Ctx; campaign: Campaign;
     milestone.state === MilestoneState.PAID
       ? ['Đã nghiệm thu', 'green']
       : !isCurrent
-        ? [campaign.state === CampaignState.REFUNDING ? 'Đã dừng' : 'Chưa tới lượt', 'gray']
+        ? [
+            campaign.state === CampaignState.REFUNDING
+              ? 'Đã dừng'
+              : campaign.state === CampaignState.FUNDING && campaign.roundWindow > 0n && campaign.current === index
+                ? 'Đang gọi vốn'
+                : 'Chưa tới lượt',
+            'gray',
+          ]
         : milestone.state === MilestoneState.IN_REVIEW
           ? [['Tòa đang xét', 'Phiếu PASS lệch — đang lấy thêm 2 Judge', 'Tòa kháng cáo đang xét'][milestone.stage], 'amber']
           : milestone.state === MilestoneState.APPEALABLE

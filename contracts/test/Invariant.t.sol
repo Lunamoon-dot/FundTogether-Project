@@ -70,7 +70,9 @@ contract Handler is Test {
         return 0;
     }
 
-    function create(uint256 actorSeed, uint256 count, uint256 budget, uint256 feeBps) external {
+    function create(uint256 actorSeed, uint256 count, uint256 budget, uint256 feeBps, bool staged)
+        external
+    {
         count = bound(count, 1, 3);
         feeBps = bound(feeBps, 10, 499);
         budget = bound(budget, 20 * USDC, 500 * USDC);
@@ -82,7 +84,15 @@ contract Handler is Test {
         }
         uint256 goal = budget * count + count * (count - 1) / 2;
         vm.prank(_actor(actorSeed));
-        escrow.createCampaign(goal, uint64(block.timestamp) + 5 days, feeBps, budgets, windows, "t");
+        escrow.createCampaign(
+            goal,
+            uint64(block.timestamp) + 5 days,
+            staged ? 2 days : 0,
+            feeBps,
+            budgets,
+            windows,
+            "t"
+        );
     }
 
     function contribute(uint256 actorSeed, uint256 campaignSeed, uint256 amount, bool fill)
@@ -90,8 +100,7 @@ contract Handler is Test {
     {
         uint256 id = _campaignId(campaignSeed);
         if (id == 0) return;
-        CampaignEscrow.Campaign memory c = escrow.getCampaign(id);
-        uint256 missing = c.goal - c.raised;
+        uint256 missing = escrow.fundingGap(id);
         if (missing == 0) return;
         amount = fill ? missing : bound(amount, 1, missing);
         vm.prank(_actor(actorSeed));
@@ -169,7 +178,7 @@ contract Handler is Test {
         CampaignEscrow.Campaign memory c = escrow.getCampaign(id);
         if (c.state == CampaignEscrow.CampaignState.FUNDING) {
             vm.prank(_actor(votes));
-            escrow.contribute(id, c.goal - c.raised);
+            escrow.contribute(id, escrow.fundingGap(id));
             return;
         }
         if (c.state != CampaignEscrow.CampaignState.ACTIVE) return;
@@ -279,7 +288,10 @@ contract Handler is Test {
         uint256 id = _campaignId(campaignSeed);
         for (uint256 i = 0; i < 4; i++) {
             address backer = _actor(actorSeed + i);
-            if (escrow.contributionOf(id, backer) > 0 && !escrow.refundClaimed(id, backer)) {
+            if (
+                escrow.roundContributionOf(id, escrow.roundOf(id), backer) > 0
+                    && !escrow.refundClaimed(id, backer)
+            ) {
                 vm.prank(backer);
                 escrow.claimRefund(id);
                 return;
@@ -406,7 +418,7 @@ contract InvariantTest is Test {
     function invariant_everyCampaignCanEnd() public {
         uint256 snapshot = vm.snapshotState();
         uint256 count = escrow.campaignCount();
-        for (uint256 step = 0; step < 8; step++) {
+        for (uint256 step = 0; step < 12; step++) {
             vm.warp(block.timestamp + 10 days);
             for (uint256 id = 1; id <= count; id++) {
                 try escrow.settle(id) { } catch { }
@@ -425,7 +437,10 @@ contract InvariantTest is Test {
             if (c.state == CampaignEscrow.CampaignState.REFUNDING) {
                 for (uint256 i = 0; i < actors; i++) {
                     address actor = handler.actors(i);
-                    if (escrow.contributionOf(id, actor) > 0 && !escrow.refundClaimed(id, actor)) {
+                    if (
+                        escrow.roundContributionOf(id, escrow.roundOf(id), actor) > 0
+                            && !escrow.refundClaimed(id, actor)
+                    ) {
                         vm.prank(actor);
                         escrow.claimRefund(id);
                     }

@@ -43,11 +43,13 @@ contract CampaignEscrow is ReentrancyGuard, IConflictSource {
         address creator;
         CampaignState state;
         EndReason endReason;
-        uint64 fundingDeadline;
+        uint64 fundingDeadline; // of the round that is open
+        uint64 roundWindow; // 0: the whole goal is raised at once; else: time to fund each later milestone
         uint8 current; // index of the milestone in progress
         uint256 goal;
         uint256 feeBps; // Judge fee, as a share of each milestone budget
         uint256 raised;
+        uint256 roundRaised; // raised in the current funding round
         uint256 creatorCredited;
         uint256 creatorWithdrawn;
         uint256 judgePaid;
@@ -94,6 +96,9 @@ contract CampaignEscrow is ReentrancyGuard, IConflictSource {
     mapping(uint256 => Milestone[]) private _milestones;
     mapping(uint256 => uint64[]) private _textBlocks;
     mapping(uint256 => mapping(address => uint256)) public contributionOf;
+    /// Contributions by funding round. A campaign funded at once has the single round 0; a
+    /// campaign funded by milestone has one round per milestone.
+    mapping(uint256 => mapping(uint256 => mapping(address => uint256))) public roundContributionOf;
     mapping(uint256 => mapping(address => bool)) public refundClaimed;
     /// Appeal bonds backing an open appeal, plus everything credited in `bondCredit` and not yet
     /// withdrawn (returned bonds, appeal rewards, delay compensation).
@@ -113,6 +118,8 @@ contract CampaignEscrow is ReentrancyGuard, IConflictSource {
     );
     event Contributed(uint256 indexed campaignId, address indexed backer, uint256 amount);
     event CampaignFunded(uint256 indexed campaignId);
+    /// Funding by milestone: the next milestone's budget can be contributed until `deadline`.
+    event RoundOpened(uint256 indexed campaignId, uint256 indexed milestoneId, uint64 deadline);
     event EvidenceSubmitted(
         uint256 indexed campaignId,
         uint256 indexed milestoneId,
@@ -197,9 +204,14 @@ contract CampaignEscrow is ReentrancyGuard, IConflictSource {
 
     // --------------------------------------------------------------- funding
 
+    /// @param roundWindow 0 to raise the whole goal before any work starts. Otherwise the
+    ///        campaign is funded by milestone: `fundingDeadline` closes the round for the first
+    ///        milestone, and each later milestone gets a round of this length once the one
+    ///        before it has been paid.
     function createCampaign(
         uint256 goal,
         uint64 fundingDeadline,
+        uint64 roundWindow,
         uint256 feeBps,
         uint256[] calldata budgets,
         uint64[] calldata submitWindows,
@@ -221,6 +233,7 @@ contract CampaignEscrow is ReentrancyGuard, IConflictSource {
         c.creator = msg.sender;
         c.state = CampaignState.FUNDING;
         c.fundingDeadline = fundingDeadline;
+        c.roundWindow = roundWindow;
         c.goal = goal;
         c.feeBps = feeBps;
         c.termsHash = keccak256(bytes(terms));
@@ -263,21 +276,23 @@ contract CampaignEscrow is ReentrancyGuard, IConflictSource {
         Campaign storage c = _campaign(campaignId);
         if (c.state != CampaignState.FUNDING) revert WrongState();
         if (block.timestamp >= c.fundingDeadline) revert FundingClosed();
-        uint256 missing = c.goal - c.raised;
+        uint256 missing = _roundTarget(campaignId, c) - c.raised;
         if (amount > missing) revert GoalExceeded();
         if (amount == 0 || (amount < minContribution && amount != missing)) {
             revert ContributionTooSmall();
         }
 
         c.raised += amount;
+        c.roundRaised += amount;
         contributionOf[campaignId][msg.sender] += amount;
+        roundContributionOf[campaignId][_round(c)][msg.sender] += amount;
         token.safeTransferFrom(msg.sender, address(this), amount);
         emit Contributed(campaignId, msg.sender, amount);
 
-        if (c.raised == c.goal) {
+        if (amount == missing) {
             c.state = CampaignState.ACTIVE;
-            Milestone storage first = _milestones[campaignId][0];
-            first.deadline = uint64(block.timestamp) + first.submitWindow;
+            Milestone storage next = _milestones[campaignId][c.current];
+            next.deadline = uint64(block.timestamp) + next.submitWindow;
             emit CampaignFunded(campaignId);
         }
     }
@@ -500,10 +515,17 @@ contract CampaignEscrow is ReentrancyGuard, IConflictSource {
             if (index + 1 == _milestones[campaignId].length) {
                 c.state = CampaignState.COMPLETED;
                 emit CampaignCompleted(campaignId);
-            } else {
+            } else if (c.roundWindow == 0) {
                 c.current = uint8(index + 1);
                 Milestone storage next = _milestones[campaignId][index + 1];
                 next.deadline = uint64(block.timestamp) + next.submitWindow;
+            } else {
+                // Funded by milestone: backers have seen this result before paying for the next.
+                c.current = uint8(index + 1);
+                c.state = CampaignState.FUNDING;
+                c.fundingDeadline = uint64(block.timestamp) + c.roundWindow;
+                c.roundRaised = 0;
+                emit RoundOpened(campaignId, index + 1, c.fundingDeadline);
             }
         } else if (m.submissions == 1) {
             m.state = MilestoneState.AWAITING;
@@ -538,10 +560,12 @@ contract CampaignEscrow is ReentrancyGuard, IConflictSource {
     function claimRefund(uint256 campaignId) external nonReentrant {
         Campaign storage c = _campaign(campaignId);
         if (c.state != CampaignState.REFUNDING) revert WrongState();
-        uint256 contributed = contributionOf[campaignId][msg.sender];
+        // Only the round that was open or at work when the campaign ended is refunded: the
+        // money of earlier rounds paid for milestones that passed.
+        uint256 contributed = roundContributionOf[campaignId][_round(c)][msg.sender];
         if (contributed == 0 || refundClaimed[campaignId][msg.sender]) revert NothingToClaim();
         refundClaimed[campaignId][msg.sender] = true;
-        uint256 amount = contributed * c.refundPool / c.raised;
+        uint256 amount = contributed * c.refundPool / c.roundRaised;
         c.refunded += amount;
         token.safeTransfer(msg.sender, amount);
         emit RefundClaimed(campaignId, msg.sender, amount);
@@ -551,6 +575,18 @@ contract CampaignEscrow is ReentrancyGuard, IConflictSource {
 
     function isConflicted(uint256 campaignId, address who) external view returns (bool) {
         return who == _campaigns[campaignId].creator || contributionOf[campaignId][who] != 0;
+    }
+
+    /// @notice What the open funding round still needs; zero when no round is open.
+    function fundingGap(uint256 campaignId) external view returns (uint256) {
+        Campaign storage c = _campaigns[campaignId];
+        if (c.state != CampaignState.FUNDING) return 0;
+        return _roundTarget(campaignId, c) - c.raised;
+    }
+
+    /// @notice The funding round that is open, at work, or being refunded.
+    function roundOf(uint256 campaignId) external view returns (uint256) {
+        return _round(_campaigns[campaignId]);
     }
 
     function getCampaign(uint256 campaignId) external view returns (Campaign memory) {
@@ -573,6 +609,23 @@ contract CampaignEscrow is ReentrancyGuard, IConflictSource {
     function _campaign(uint256 campaignId) private view returns (Campaign storage c) {
         c = _campaigns[campaignId];
         if (c.state == CampaignState.NONE) revert UnknownCampaign();
+    }
+
+    function _round(Campaign storage c) private view returns (uint256) {
+        return c.roundWindow == 0 ? 0 : c.current;
+    }
+
+    /// Total the campaign must have raised when the open round is full.
+    function _roundTarget(uint256 campaignId, Campaign storage c)
+        private
+        view
+        returns (uint256 target)
+    {
+        if (c.roundWindow == 0) return c.goal;
+        Milestone[] storage ms = _milestones[campaignId];
+        for (uint256 i = 0; i <= c.current; i++) {
+            target += ms[i].budget;
+        }
     }
 
     function _openRefunds(uint256 campaignId, Campaign storage c, EndReason reason) private {

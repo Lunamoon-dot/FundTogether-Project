@@ -45,10 +45,13 @@ export type Campaign = {
   state: number
   endReason: number
   fundingDeadline: bigint
+  /** 0: the whole goal is raised at once. Otherwise: seconds each later milestone's round stays open. */
+  roundWindow: bigint
   current: number
   goal: bigint
   feeBps: bigint
   raised: bigint
+  roundRaised: bigint
   creatorCredited: bigint
   creatorWithdrawn: bigint
   judgePaid: bigint
@@ -58,6 +61,10 @@ export type Campaign = {
   terms: Terms
   submissions: Submission[]
   myContribution: bigint
+  /** This account's contribution to the round that is open, at work or being refunded. */
+  myRoundContribution: bigint
+  /** What the open funding round still needs; zero when no round is open. */
+  fundingGap: bigint
   myRefundClaimed: boolean
 }
 export type Case = {
@@ -172,13 +179,16 @@ export async function loadSnapshot(me: Address): Promise<Snapshot> {
 
   const campaigns = await Promise.all(
     range(campaignCount).map(async (id): Promise<Campaign> => {
-      const [campaign, milestones, myContribution, myRefundClaimed, textBlocks] = await Promise.all([
+      const [campaign, milestones, myContribution, myRefundClaimed, textBlocks, fundingGap, round] = await Promise.all([
         read(escrow, 'getCampaign', [id]),
         read(escrow, 'getMilestones', [id]),
         read(escrow, 'contributionOf', [id, me]),
         read(escrow, 'refundClaimed', [id, me]),
         read(escrow, 'textBlocks', [id]),
+        read(escrow, 'fundingGap', [id]),
+        read(escrow, 'roundOf', [id]),
       ])
+      const myRoundContribution = await read(escrow, 'roundContributionOf', [id, round, me])
       const logs = (await Promise.all((textBlocks as bigint[]).map(escrowLogsAt)))
         .flat()
         .filter((log: any) => log.args.campaignId === id)
@@ -200,7 +210,18 @@ export async function loadSnapshot(me: Address): Promise<Snapshot> {
           caseId: log.args.caseId as bigint,
           evidence: parseJson<Evidence>(log.args.evidence, { note: log.args.evidence, items: [] }),
         }))
-      return { id, ...campaign, milestones, terms, submissions, myContribution, myRefundClaimed }
+      return {
+        id,
+        ...campaign,
+        roundWindow: BigInt(campaign.roundWindow),
+        milestones,
+        terms,
+        submissions,
+        myContribution,
+        myRoundContribution,
+        fundingGap,
+        myRefundClaimed,
+      }
     }),
   )
 

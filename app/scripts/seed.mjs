@@ -44,7 +44,7 @@ async function warp(seconds) {
   await client.request({ method: 'evm_mine', params: [] })
 }
 
-async function create(from, title, summary, category, links, milestones, feeBps = 100n) {
+async function create(from, title, summary, category, links, milestones, feeBps = 100n, roundWindow = 0n) {
   const now = (await client.getBlock()).timestamp
   const terms = JSON.stringify({
     version: 1,
@@ -58,6 +58,7 @@ async function create(from, title, summary, category, links, milestones, feeBps 
   await tx(from, 'escrow', 'createCampaign', [
     budgets.reduce((a, b) => a + b, 0n),
     now + BigInt(14 * DAY),
+    roundWindow,
     feeBps,
     budgets,
     milestones.map(() => BigInt(14 * DAY)),
@@ -179,6 +180,21 @@ const docs = await create(BACKER_B, 'Bản dịch tiếng Việt tài liệu Sol
   ])
 await contribute(BACKER_A, docs, 300n)
 
+// --- D: funded by milestone; the first is paid, the round for the second is open ---------
+const course = await create(BACKER_B, 'Khóa học Solidity miễn phí bằng tiếng Việt', 'Loạt video và bài tập, phát hành từng phần.', 'CONTENT',
+  ['https://example.org/khoa-hoc'],
+  [
+    { title: 'Phần 1: ngôn ngữ cơ bản', budget: 200n, criteria: ['Có 6 video công khai', 'Mỗi video có bài tập kèm lời giải trong repo'] },
+    { title: 'Phần 2: bảo mật hợp đồng', budget: 250n, criteria: ['Có 6 video công khai', 'Repo có ví dụ cho từng lỗi được giảng'] },
+  ], 100n, BigInt(7 * DAY))
+await contribute(BACKER_A, course, 200n)
+await rule(course, await submit(course, 'Phần 1 đã phát hành.', [{ type: 'URL', url: 'https://example.org/khoa-hoc/phan-1' }]), [PASS, PASS, PASS])
+await finalize(course)
+campaign = await read('escrow', 'getCampaign', [course])
+expect(campaign.state === 1 && campaign.current === 1 && campaign.creatorCredited === 194n * USDC, 'a paid milestone opens the round for the next one')
+await contribute(BACKER_C, course, 100n)
+expect((await read('escrow', 'fundingGap', [course])) === 150n * USDC, 'the open round needs the rest of its milestone')
+
 // --- A: first milestone paid, second one waiting for the Judges ---------------------------
 const lib = await create(CREATOR, 'Thư viện tách từ tiếng Việt, quý 1/2027', 'Thư viện mã nguồn mở tách từ tiếng Việt, kèm bộ kiểm thử và tài liệu.', 'OPEN_SOURCE',
   ['https://example.org/vitok'],
@@ -204,6 +220,6 @@ const openCase = await submit(lib, 'Bộ đo và báo cáo đã có trong repo.'
 const seated = await draw(openCase)
 
 const escrowBalance = await read('token', 'balanceOf', [deployment.escrow])
-expect(escrowBalance === (291n + 54n + 300n + 400n) * USDC, 'escrow holds exactly what it still owes')
-console.log(`Đã nạp 3 campaign: #${icons} hoàn tiền, #${docs} đang gọi vốn, #${lib} đang chờ tòa #${openCase}.`)
+expect(escrowBalance === (291n + 54n + 300n + 194n + 100n + 400n) * USDC, 'escrow holds exactly what it still owes')
+console.log(`Đã nạp 4 campaign: #${icons} hoàn tiền, #${docs} đang gọi vốn, #${course} gọi vốn theo milestone (đang mở vòng 2), #${lib} đang chờ tòa #${openCase}.`)
 console.log('Judge của tòa đang mở:', seated.map((j) => `Judge ${accounts.findIndex((a) => a.address === j) - 4}`).join(', '))

@@ -11,7 +11,7 @@ milestone, sau khi các Judge chọn ngẫu nhiên cho đủ ba phiếu PASS cho
 
 | Giai đoạn | Nội dung | Trạng thái |
 | --- | --- | --- |
-| G0 | SPEC (hiện là v1.3) và nhật ký quyết định | Xong |
+| G0 | SPEC (hiện là v1.4) và nhật ký quyết định | Xong |
 | G1 | Hai hợp đồng lõi, test theo từng luật, invariant test | Xong |
 | G2 | Giao diện web đọc thẳng từ chain, một lệnh khởi động | Xong (chưa bấm thử từng nút trong trình duyệt) |
 | G3 | Mô hình giải tích, mô phỏng, đo gas | Xong: [`research/FINDINGS.md`](research/FINDINGS.md) |
@@ -26,6 +26,7 @@ milestone, sau khi các Judge chọn ngẫu nhiên cho đủ ba phiếu PASS cho
 | P3 | Mức cọc Judge theo giá trị milestone (SPEC v1.1) | Xong |
 | P3b | Phí Judge theo % milestone, lý do công khai của Judge, kháng cáo có đặt cược lên tòa thứ hai (SPEC v1.2) | Xong trên chain local |
 | P3c | PASS cần ba phiếu PASS (tự lấy thêm 2 Judge khi phiếu lệch), kháng cáo lên tòa 5 Judge, phạt cọc Judge bị lật, lý do khóa từ lúc commit (SPEC v1.3) | Xong ở hợp đồng, giao diện và kịch bản mẫu trên chain local |
+| P3d | Hai cách gọi vốn: một lần cho cả campaign, hoặc theo từng milestone (SPEC v1.4); mô hình so sánh `research/funding_model.py` | Xong ở hợp đồng, giao diện và kịch bản mẫu trên chain local |
 | P4 | Giao diện cho người dùng thật: chỉ dẫn từng bước, điện thoại, trang hướng dẫn | Chưa làm |
 | P5 | Thử với cộng đồng trên testnet (cũng là G4) | Chưa bắt đầu |
 | P6 | Kiểm toán độc lập, rà soát pháp lý | Cần bên ngoài |

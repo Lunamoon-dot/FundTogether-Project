@@ -16,6 +16,8 @@ export function CreateCampaign({ ctx }: { ctx: Ctx }) {
   const [links, setLinks] = useState('')
   const [fundingDays, setFundingDays] = useState('14')
   const [fee, setFee] = useState('1')
+  const [staged, setStaged] = useState(false)
+  const [roundDays, setRoundDays] = useState('7')
   const [rows, setRows] = useState<Row[]>([emptyRow()])
   const update = (index: number, patch: Partial<Row>) =>
     setRows(rows.map((row, i) => (i === index ? { ...row, ...patch } : row)))
@@ -40,6 +42,7 @@ export function CreateCampaign({ ctx }: { ctx: Ctx }) {
     if (!(Number(row.days) > 0)) problems.push(`Milestone ${i + 1} cần thời hạn nộp lớn hơn 0 ngày.`)
   })
   if (!(Number(fundingDays) > 0)) problems.push('Thời gian gọi vốn phải lớn hơn 0 ngày.')
+  if (staged && !(Number(roundDays) > 0)) problems.push('Thời gian mỗi vòng góp sau phải lớn hơn 0 ngày.')
 
   const create = () =>
     run(async () => {
@@ -59,7 +62,7 @@ export function CreateCampaign({ ctx }: { ctx: Ctx }) {
       const receipt = await send(me, {
         to: 'escrow',
         fn: 'createCampaign',
-        args: [goal, deadline, feeBps, budgets, windows, terms],
+        args: [goal, deadline, staged ? BigInt(Math.round(Number(roundDays) * 86400)) : 0n, feeBps, budgets, windows, terms],
       })
       for (const log of receipt.logs) {
         if (log.address.toLowerCase() !== addresses.escrow.toLowerCase()) continue
@@ -94,14 +97,34 @@ export function CreateCampaign({ ctx }: { ctx: Ctx }) {
             </select>
           </label>
           <label>
-            Thời gian gọi vốn (ngày)
+            Cách gọi vốn
+            <select value={staged ? 'staged' : 'whole'} onChange={(e) => setStaged(e.target.value === 'staged')}>
+              <option value="whole">Một lần cho cả campaign</option>
+              <option value="staged">Theo từng milestone</option>
+            </select>
+          </label>
+          <label>
+            {staged ? 'Thời gian gọi vốn cho milestone 1 (ngày)' : 'Thời gian gọi vốn (ngày)'}
             <input className="narrow" inputMode="decimal" value={fundingDays} onChange={(e) => setFundingDays(e.target.value)} />
           </label>
+          {staged && (
+            <label>
+              Thời gian mỗi vòng góp sau (ngày)
+              <input className="narrow" inputMode="decimal" value={roundDays} onChange={(e) => setRoundDays(e.target.value)} />
+            </label>
+          )}
           <label>
             Phí cho mỗi Judge (% ngân sách milestone)
             <input className="narrow" inputMode="decimal" value={fee} onChange={(e) => setFee(e.target.value)} />
           </label>
         </div>
+        <p className="muted small">
+          <>
+            {staged
+              ? 'Theo từng milestone: backer chỉ góp cho milestone kế tiếp, sau khi đã thấy kết quả milestone trước. Bạn chỉ chắc chắn có ngân sách của milestone đang làm; một vòng góp không đủ thì campaign dừng ở đó.'
+              : 'Một lần: toàn bộ goal được góp trước khi bắt đầu. Bạn chắc chắn có đủ ngân sách cho mọi milestone được nghiệm thu; backer cam kết tiền cho cả campaign ngay từ đầu.'}
+          </>
+        </p>
         <label>
           Đường dẫn (repo, website), cách nhau bằng dấu cách
           <input value={links} onChange={(e) => setLinks(e.target.value)} placeholder="https://…" />

@@ -18,23 +18,23 @@ contract ProtocolTest is Base {
 
         budgets[0] = 100 * USDC;
         vm.expectRevert(CampaignEscrow.InvalidTerms.selector); // budgets do not add up to goal
-        escrow.createCampaign(99 * USDC, deadline, RATE, budgets, windows, "t");
+        escrow.createCampaign(99 * USDC, deadline, 0, RATE, budgets, windows, "t");
 
         vm.expectRevert(CampaignEscrow.InvalidTerms.selector); // twenty fees would eat the budget
-        escrow.createCampaign(100 * USDC, deadline, 500, budgets, windows, "t");
+        escrow.createCampaign(100 * USDC, deadline, 0, 500, budgets, windows, "t");
 
         vm.expectRevert(CampaignEscrow.InvalidTerms.selector); // Judges must be paid
-        escrow.createCampaign(100 * USDC, deadline, 0, budgets, windows, "t");
+        escrow.createCampaign(100 * USDC, deadline, 0, 0, budgets, windows, "t");
 
         budgets[0] = 100 * USDC;
         vm.expectRevert(CampaignEscrow.InvalidTerms.selector); // deadline in the past
-        escrow.createCampaign(100 * USDC, uint64(block.timestamp), RATE, budgets, windows, "t");
+        escrow.createCampaign(100 * USDC, uint64(block.timestamp), 0, RATE, budgets, windows, "t");
 
         vm.expectRevert(CampaignEscrow.InvalidTerms.selector); // empty terms
-        escrow.createCampaign(100 * USDC, deadline, RATE, budgets, windows, "");
+        escrow.createCampaign(100 * USDC, deadline, 0, RATE, budgets, windows, "");
 
         vm.expectRevert(CampaignEscrow.InvalidTerms.selector); // nine milestones
-        escrow.createCampaign(100 * USDC, deadline, RATE, new uint256[](9), new uint64[](9), "t");
+        escrow.createCampaign(100 * USDC, deadline, 0, RATE, new uint256[](9), new uint64[](9), "t");
     }
 
     /// Rule 2.
@@ -92,6 +92,155 @@ contract ProtocolTest is Base {
         vm.prank(bob);
         vm.expectRevert(CampaignEscrow.NothingToClaim.selector); // never contributed
         escrow.claimRefund(id);
+    }
+
+    // ------------------------------------------------ 4.1b funding by milestone
+
+    /// Rules 4a, 4b: each milestone is funded in its own round, opened when the one before it
+    /// has been paid.
+    function test_staged_fundsOneMilestoneAtATime() public {
+        uint256 id = _createStaged();
+        assertEq(escrow.fundingGap(id), 600 * USDC);
+        vm.prank(alice);
+        vm.expectRevert(CampaignEscrow.GoalExceeded.selector); // only the first milestone is open
+        escrow.contribute(id, 601 * USDC);
+        vm.prank(alice);
+        escrow.contribute(id, 600 * USDC);
+        assertEq(uint8(_state(id)), uint8(CampaignEscrow.CampaignState.ACTIVE));
+        assertEq(escrow.fundingGap(id), 0);
+        vm.prank(bob);
+        vm.expectRevert(CampaignEscrow.WrongState.selector); // the next round is not open yet
+        escrow.contribute(id, 400 * USDC);
+
+        _runCourt(_submit(id), _allPass());
+        _settle(id);
+        CampaignEscrow.Campaign memory c = escrow.getCampaign(id);
+        assertEq(uint8(c.state), uint8(CampaignEscrow.CampaignState.FUNDING));
+        assertEq(c.current, 1);
+        assertEq(c.fundingDeadline, block.timestamp + 5 * DAY);
+        assertEq(c.creatorCredited, 600 * USDC - 3 * FEE); // paid before the next round fills
+        assertEq(escrow.roundOf(id), 1);
+        assertEq(escrow.fundingGap(id), 400 * USDC);
+        vm.prank(creator);
+        vm.expectRevert(CampaignEscrow.WrongState.selector); // no work before the money is there
+        escrow.submitEvidence(id, "early");
+
+        vm.prank(bob);
+        escrow.contribute(id, 400 * USDC);
+        assertEq(uint8(_state(id)), uint8(CampaignEscrow.CampaignState.ACTIVE));
+        assertEq(_milestone(id).deadline, block.timestamp + 7 * DAY);
+        _runCourt(_submit(id), _allPass());
+        _settle(id);
+        assertEq(uint8(_state(id)), uint8(CampaignEscrow.CampaignState.COMPLETED));
+        vm.prank(creator);
+        escrow.withdrawCreator(id);
+        assertEq(usdc.balanceOf(address(escrow)), 0);
+    }
+
+    /// Rule 4c: a later round that does not fill ends the campaign; only that round's money
+    /// goes back, in full.
+    function test_staged_unfilledRound_refundsOnlyThatRound() public {
+        uint256 id = _createStaged();
+        vm.prank(alice);
+        escrow.contribute(id, 600 * USDC);
+        _runCourt(_submit(id), _allPass());
+        _settle(id);
+        vm.prank(bob);
+        escrow.contribute(id, 100 * USDC);
+
+        vm.expectRevert(CampaignEscrow.NothingToSettle.selector);
+        escrow.settle(id);
+        vm.warp(block.timestamp + 5 * DAY);
+        escrow.settle(id);
+        CampaignEscrow.Campaign memory c = escrow.getCampaign(id);
+        assertEq(uint8(c.endReason), uint8(CampaignEscrow.EndReason.FUNDING_FAILED));
+        assertEq(c.refundPool, 100 * USDC);
+
+        vm.prank(alice); // her money paid for the milestone that passed
+        vm.expectRevert(CampaignEscrow.NothingToClaim.selector);
+        escrow.claimRefund(id);
+        uint256 before = usdc.balanceOf(bob);
+        vm.prank(bob);
+        escrow.claimRefund(id);
+        assertEq(usdc.balanceOf(bob) - before, 100 * USDC);
+        vm.prank(creator);
+        escrow.withdrawCreator(id);
+        assertEq(usdc.balanceOf(address(escrow)), 0);
+    }
+
+    /// Rules 4c, 17: a milestone that fails is borne by the backers of its own round.
+    function test_staged_failedMilestone_refundsItsRound() public {
+        uint256 id = _createStaged();
+        vm.prank(alice);
+        escrow.contribute(id, 600 * USDC);
+        _runCourt(_submit(id), _allPass());
+        _settle(id);
+        vm.prank(bob);
+        escrow.contribute(id, 300 * USDC);
+        vm.prank(alice);
+        escrow.contribute(id, 100 * USDC);
+        // A backer of an earlier round is a backer of the campaign: no seat on its courts.
+        assertTrue(escrow.isConflicted(id, alice));
+
+        _runCourt(_submit(id), _allFail());
+        _settle(id);
+        _runCourt(_submit(id), _allFail());
+        _settle(id);
+        CampaignEscrow.Campaign memory c = escrow.getCampaign(id);
+        assertEq(uint8(c.endReason), uint8(CampaignEscrow.EndReason.VERDICT_FAIL));
+        assertEq(c.refundPool, 400 * USDC - 6 * FEE2);
+
+        uint256 before = usdc.balanceOf(bob);
+        vm.prank(bob);
+        escrow.claimRefund(id);
+        assertEq(usdc.balanceOf(bob) - before, 300 * (400 * USDC - 6 * FEE2) / 400);
+        before = usdc.balanceOf(alice);
+        vm.prank(alice);
+        escrow.claimRefund(id);
+        assertEq(usdc.balanceOf(alice) - before, 100 * (400 * USDC - 6 * FEE2) / 400);
+        vm.prank(creator);
+        escrow.withdrawCreator(id);
+        assertEq(usdc.balanceOf(address(escrow)), 0);
+    }
+
+    /// Rule 4a: a round takes exactly the budget of its own milestone, not what is left of the goal.
+    function test_staged_roundTakesOnlyItsMilestone() public {
+        uint256[] memory budgets = new uint256[](3);
+        budgets[0] = 100 * USDC;
+        budgets[1] = 200 * USDC;
+        budgets[2] = 300 * USDC;
+        uint64[] memory windows = new uint64[](3);
+        windows[0] = windows[1] = windows[2] = 7 * DAY;
+        vm.prank(creator);
+        uint256 id = escrow.createCampaign(
+            600 * USDC, uint64(block.timestamp) + DAY, 5 * DAY, RATE, budgets, windows, "t"
+        );
+        vm.prank(alice);
+        escrow.contribute(id, 100 * USDC);
+        _runCourt(_submit(id), _allPass());
+        _settle(id);
+
+        assertEq(escrow.fundingGap(id), 200 * USDC);
+        vm.startPrank(bob);
+        vm.expectRevert(CampaignEscrow.GoalExceeded.selector);
+        escrow.contribute(id, 200 * USDC + 1);
+        escrow.contribute(id, 200 * USDC);
+        vm.stopPrank();
+        assertEq(uint8(_state(id)), uint8(CampaignEscrow.CampaignState.ACTIVE));
+        assertEq(escrow.getCampaign(id).roundRaised, 200 * USDC);
+    }
+
+    /// Rule 4: the first round of a campaign funded by milestone fails like any funding round.
+    function test_staged_firstRoundFails_fullRefund() public {
+        uint256 id = _createStaged();
+        vm.prank(alice);
+        escrow.contribute(id, 500 * USDC);
+        vm.warp(block.timestamp + 30 * DAY);
+        escrow.settle(id);
+        uint256 before = usdc.balanceOf(alice);
+        vm.prank(alice);
+        escrow.claimRefund(id);
+        assertEq(usdc.balanceOf(alice) - before, 500 * USDC);
     }
 
     // --------------------------------------------------------- 4.2 milestones
@@ -540,7 +689,7 @@ contract ProtocolTest is Base {
         windows[0] = DAY;
         vm.startPrank(creator);
         uint256 id = odd.createCampaign(
-            100 * USDC, uint64(block.timestamp) + DAY, 400, budgets, windows, "t"
+            100 * USDC, uint64(block.timestamp) + DAY, 0, 400, budgets, windows, "t"
         );
         vm.stopPrank();
         vm.startPrank(alice);

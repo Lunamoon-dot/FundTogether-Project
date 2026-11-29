@@ -1,4 +1,4 @@
-# FundTogether — SPEC v1.3
+# FundTogether — SPEC v1.4
 
 Tài liệu chuẩn duy nhất. Mã lệch với tài liệu này là lỗi của một trong hai và phải sửa ngay.
 Mọi thay đổi luật là một phiên bản mới (v1.1, …) và có một dòng trong `DECISIONS.md`.
@@ -52,7 +52,8 @@ tòa đầu 3 ghế, tòa mở rộng 2 ghế, tòa kháng cáo 5 ghế; tiền 
 
 ### 4.1 Campaign và gọi vốn
 
-1. `createCampaign` đóng băng: goal `G`, hạn gọi vốn, tỉ lệ phí Judge `r` (phần vạn), danh sách
+1. `createCampaign` đóng băng: goal `G`, hạn gọi vốn, cách gọi vốn (`roundWindow`, xem luật
+   4a), tỉ lệ phí Judge `r` (phần vạn), danh sách
    milestone (ngân sách `b_i`, thời hạn nộp `w_i`) và chuỗi mô tả (gồm tiêu chí nghiệm thu của
    từng milestone). Phí cho mỗi Judge ở milestone `i` là `f_i = ⌊b_i × r / 10.000⌋`. Điều kiện:
    1–8 milestone, `Σ b_i = G`, `f_i > 0` và `b_i > 20 f_i` với mọi `i` (tức `r` dưới 5%).
@@ -60,6 +61,20 @@ tòa đầu 3 ghế, tòa mở rộng 2 ghế, tòa kháng cáo 5 ghế; tiền 
    (hoặc đúng phần còn thiếu nếu phần đó nhỏ hơn).
 3. Đủ `G`: campaign chuyển sang `ACTIVE`, milestone 0 bắt đầu tính hạn nộp. Không ai được trả gì.
 4. Hết hạn mà chưa đủ `G`: campaign chuyển sang `REFUNDING`, backer nhận lại 100%.
+
+Luật 2–4 mô tả cách **gọi vốn một lần** (`roundWindow = 0`). Creator có thể chọn **gọi vốn theo
+từng milestone** (`roundWindow > 0`); khi đó:
+
+4a. Mỗi milestone có một vòng góp riêng, nhận đúng `b_i`. Vòng của milestone 0 đóng ở hạn gọi
+    vốn. Luật 2 và 3 áp dụng cho từng vòng: vòng đủ thì campaign sang `ACTIVE` và milestone đó
+    bắt đầu tính hạn nộp.
+4b. Khi milestone `i` được trả (PASS chung cuộc) và chưa phải milestone cuối, campaign quay lại
+    `FUNDING` và mở vòng cho milestone `i+1`, hạn là `roundWindow` kể từ lúc đó. Creator không
+    nộp được bằng chứng khi vòng chưa đủ.
+4c. Vòng hết hạn mà chưa đủ: campaign sang `REFUNDING` (`FUNDING_FAILED`); tiền của vòng đó
+    được hoàn 100%. Trong mọi trường hợp kết thúc, chỉ tiền của vòng đang mở hoặc đang làm
+    được hoàn; tiền các vòng trước đã trả cho milestone đã nghiệm thu.
+4d. Ai đã góp ở bất kỳ vòng nào đều là backer của campaign: không được ngồi tòa của campaign đó.
 
 ### 4.2 Milestone
 
@@ -152,7 +167,9 @@ tòa đầu 3 ghế, tòa mở rộng 2 ghế, tòa kháng cáo 5 ghế; tiền 
 
 17. Khi vào `REFUNDING`, quỹ hoàn được chốt: `refundPool = raised − đã ghi có cho creator − phí
     Judge đã trả`. Mỗi backer tự nhận `đóng góp × refundPool / raised`, đúng một lần. Milestone
-    đã trả không bị đảo ngược.
+    đã trả không bị đảo ngược. Với gọi vốn theo từng milestone, `đóng góp` và `raised` trong
+    công thức chia là của vòng hiện tại (luật 4c); `refundPool` khi đó bằng tiền của vòng ấy trừ
+    phí Judge mà milestone ấy đã trả.
 18. Mọi khoản chi là pull: creator, Judge và backer tự rút. Mọi số tiền là số nguyên.
 19. Bất biến, đúng sau mọi giao dịch:
     - số dư token của escrow `= Σ (raised − creator đã rút − phí Judge đã trả − đã hoàn) + tiền cược kháng cáo đang giữ + các khoản chờ rút (tiền cược trả lại, thưởng, bồi thường)`;
@@ -173,6 +190,8 @@ tòa đầu 3 ghế, tòa mở rộng 2 ghế, tòa kháng cáo 5 ghế; tiền 
 
 ```text
 Campaign:   FUNDING ──đủ goal──▶ ACTIVE ──milestone cuối PASS──▶ COMPLETED
+               │  ▲                 │
+               │  └─ milestone PASS, mở vòng kế (chỉ khi gọi vốn theo milestone)
                │                    │
                └──hết hạn──▶ REFUNDING ◀──SUBMISSION_MISSED / VERDICT_FAIL / PROTOCOL_FAIL
 
@@ -238,6 +257,12 @@ Bằng chứng là công khai. Hệ thống không hỗ trợ bằng chứng ri�
 
 Cơ sở của mục này: báo cáo `reports/Khắc phục giới hạn tòa Judge.md` (29/11/2026) và mô hình
 `research/appeal_model.py`.
+
+Hai cách gọi vốn (mô hình `research/funding_model.py`): gọi vốn theo từng milestone giảm vốn
+bị khóa và phần tiền đặt dưới sai số của tòa khi creator bỏ dở, nhưng creator làm tốt vẫn có
+thể không được làm hết vì một vòng sau không đủ, và nó chỉ giảm tiền trả cho việc tồi khi backer
+thật sự xem kết quả milestone trước. Tỉ lệ vòng sau đủ vốn và tỉ lệ backer nhận ra việc tồi là
+giả định, chưa có số đo.
 
 Không sửa được trong phạm vi "pool mở, dựa trên tiền cọc, không admin":
 

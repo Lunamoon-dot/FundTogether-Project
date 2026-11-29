@@ -7,3 +7,4 @@ dist/
 .env.*
 contracts/deployments/*.json
 app/src/generated/
+__pycache__/
