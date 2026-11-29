@@ -11,13 +11,14 @@ interface IConflictSource {
 }
 
 /// @title JudgeCourt
-/// @notice Judge stakes, three-Judge courts chosen by sortition, commit-reveal voting, fees.
-///         See docs/SPEC.md sections 4.3 and 4.4. Only the escrow opens and closes cases.
+/// @notice Judge stakes, courts of two, three or five Judges chosen by sortition, commit-reveal
+///         voting, fees, and the stake a Judge loses when a larger court overturns a PASS.
+///         See docs/SPEC.md sections 4.3 to 4.5. Only the escrow opens, closes and resolves cases.
 ///
 ///         Choosing a court: a case fixes who is eligible and how much stake it needs at the
 ///         moment it opens. Its seed is the hash of the block that opened it, which nobody
 ///         knows while that block is being built. Every eligible Judge then holds one ticket,
-///         keccak(seed, judge); the three lowest tickets claimed before the deadline sit.
+///         keccak(seed, judge); the lowest tickets claimed before the deadline sit.
 ///         A ticket depends on nothing a participant can change afterwards, so the result
 ///         cannot be steered by timing a call or by joining, leaving or adding stake.
 contract JudgeCourt is ReentrancyGuard {
@@ -55,17 +56,19 @@ contract JudgeCourt is ReentrancyGuard {
         uint64 drawDeadline; // seats can be claimed before this
         uint64 commitDeadline;
         uint64 revealDeadline;
+        uint8 size; // seats this court needs: 2, 3 or 5
         uint8 seats;
         uint8 commits;
         uint8 reveals;
-        address[3] judges;
-        uint256[3] tickets;
-        bytes32[3] commitments;
-        Vote[3] votes;
-        uint64[3] revealBlocks; // where each seat's reasons were logged
+        bool held; // PASS voters' stake stays locked until the escrow resolves the case
+        address[5] judges;
+        uint256[5] tickets;
+        bytes32[5] commitments;
+        Vote[5] votes;
+        uint64[5] revealBlocks; // where each seat's reasons were logged
     }
 
-    uint256 public constant COURT_SIZE = 3;
+    uint256 public constant MAX_SEATS = 5;
     uint256 public constant MAX_REASON_BYTES = 2048;
     /// EIP-2935 block-hash history. Where it exists a seed can be fixed for about 8,000 blocks
     /// after the case opened; elsewhere only for the 256 blocks the EVM itself remembers.
@@ -86,6 +89,8 @@ contract JudgeCourt is ReentrancyGuard {
     mapping(address => uint256) public stakeOf;
     mapping(address => uint64) public stakedSince; // time of the last stake increase; 0 = none
     mapping(address => uint256) public seatedCase; // case whose seat the Judge holds; 0 = none
+    /// Stake behind PASS votes that can still be appealed. It cannot be withdrawn or reused.
+    mapping(address => uint256) public lockedOf;
     uint256 public judgeCount; // addresses with a stake
 
     mapping(address => uint256) public balanceOf; // fees and forfeited-stake shares to withdraw
@@ -111,6 +116,8 @@ contract JudgeCourt is ReentrancyGuard {
     event VoteRevealed(uint256 indexed caseId, address indexed judge, Vote vote, string reason);
     event StakeForfeited(uint256 indexed caseId, address indexed judge, uint256 amount);
     event CaseClosed(uint256 indexed caseId, Outcome outcome, uint256 feePaid);
+    event StakeSlashed(uint256 indexed caseId, address indexed judge, uint256 amount);
+    event CaseResolved(uint256 indexed caseId, uint256 slashed);
     event Withdrawn(address indexed account, uint256 amount);
 
     error NotEscrow();
@@ -139,6 +146,8 @@ contract JudgeCourt is ReentrancyGuard {
     error CommitmentMismatch();
     error NotReadyToClose();
     error NothingToWithdraw();
+    error InvalidSize();
+    error NotHeld();
 
     constructor(
         IERC20 token_,
@@ -179,7 +188,7 @@ contract JudgeCourt is ReentrancyGuard {
     function unstake(uint256 amount) external nonReentrant {
         if (amount == 0) revert ZeroAmount();
         if (seatedCase[msg.sender] != 0) revert StakeLocked();
-        if (amount > stakeOf[msg.sender]) revert InsufficientStake();
+        if (amount > stakeOf[msg.sender] - lockedOf[msg.sender]) revert InsufficientStake();
         stakeOf[msg.sender] -= amount;
         stakesHeld -= amount;
         if (stakeOf[msg.sender] == 0) {
@@ -209,15 +218,18 @@ contract JudgeCourt is ReentrancyGuard {
 
     /// @param value the amount the ruling decides (the milestone budget).
     /// @param excludedCaseId a previous case whose Judges may not sit again (0 = none).
+    /// @param size seats: 3 for a first court, 2 for its extension, 5 for an appeal court.
     function openCase(
         uint256 campaignId,
         uint256 milestoneId,
         bytes32 evidenceHash,
         uint256 fee,
         uint256 value,
-        uint256 excludedCaseId
+        uint256 excludedCaseId,
+        uint8 size
     ) external returns (uint256 caseId) {
         if (msg.sender != escrow) revert NotEscrow();
+        if (size != 2 && size != 3 && size != 5) revert InvalidSize();
         caseId = ++caseCount;
         Case storage c = _cases[caseId];
         c.campaignId = campaignId;
@@ -227,6 +239,7 @@ contract JudgeCourt is ReentrancyGuard {
         c.excludedCaseId = excludedCaseId;
         c.requiredStake = requiredStakeFor(value);
         c.state = CaseState.OPEN;
+        c.size = size;
         c.seedBlock = uint64(block.number);
         c.openedAt = uint64(block.timestamp);
         c.drawDeadline = c.openedAt + drawWindow;
@@ -262,21 +275,21 @@ contract JudgeCourt is ReentrancyGuard {
         _fixSeed(caseId, c);
 
         if (seatedCase[msg.sender] != 0) revert AlreadySeated();
-        if (stakeOf[msg.sender] < c.requiredStake) revert StakeTooLow();
+        if (stakeOf[msg.sender] - lockedOf[msg.sender] < c.requiredStake) revert StakeTooLow();
         if (uint256(stakedSince[msg.sender]) + stakeMaturity > c.openedAt) revert StakeTooRecent();
-        // Every earlier court on the same evidence: a void court before this one, and the
-        // court under appeal.
+        // Every earlier court on the same evidence: void courts, the first court, its
+        // extension.
         for (uint256 id = c.excludedCaseId; id != 0; id = _cases[id].excludedCaseId) {
-            if (_seatOf(_cases[id], msg.sender) < 3) revert Conflicted();
+            if (_seatOf(_cases[id], msg.sender) < MAX_SEATS) revert Conflicted();
         }
         if (IConflictSource(escrow).isConflicted(c.campaignId, msg.sender)) revert Conflicted();
 
         uint256 ticket = ticketOf(caseId, msg.sender);
         uint256 seat;
-        if (c.seats < COURT_SIZE) {
+        if (c.seats < c.size) {
             seat = c.seats++;
         } else {
-            for (uint256 i = 1; i < COURT_SIZE; i++) {
+            for (uint256 i = 1; i < c.size; i++) {
                 if (c.tickets[i] > c.tickets[seat]) seat = i;
             }
             if (ticket >= c.tickets[seat]) revert TicketTooHigh();
@@ -293,7 +306,7 @@ contract JudgeCourt is ReentrancyGuard {
         Case storage c = _cases[caseId];
         if (!isSeated(caseId)) revert CourtNotSeated();
         uint256 seat = _seatOf(c, msg.sender);
-        if (seat == 3) revert NotSeated();
+        if (seat == MAX_SEATS) revert NotSeated();
         if (block.timestamp >= c.commitDeadline) revert CommitClosed();
         if (c.commitments[seat] != bytes32(0)) revert AlreadyCommitted();
         if (commitment == bytes32(0)) revert EmptyCommitment();
@@ -303,12 +316,13 @@ contract JudgeCourt is ReentrancyGuard {
     }
 
     /// @param reason The Judge's public reasoning, criterion by criterion. Logged, not stored.
+    ///        Its hash is part of the commitment, so it was written before any vote was known.
     function reveal(uint256 caseId, Vote vote, bytes32 salt, string calldata reason) external {
         Case storage c = _cases[caseId];
         if (!isSeated(caseId)) revert CourtNotSeated();
         uint256 seat = _seatOf(c, msg.sender);
-        if (seat == 3) revert NotSeated();
-        if (c.commits < COURT_SIZE && block.timestamp < c.commitDeadline) revert RevealNotOpen();
+        if (seat == MAX_SEATS) revert NotSeated();
+        if (c.commits < c.size && block.timestamp < c.commitDeadline) revert RevealNotOpen();
         if (block.timestamp >= c.revealDeadline) revert RevealClosed();
         if (c.commitments[seat] == bytes32(0)) revert NothingCommitted();
         if (c.votes[seat] != Vote.NONE) revert AlreadyRevealed();
@@ -316,7 +330,10 @@ contract JudgeCourt is ReentrancyGuard {
         if (bytes(reason).length == 0 || bytes(reason).length > MAX_REASON_BYTES) {
             revert InvalidReason();
         }
-        if (hashVote(caseId, msg.sender, vote, salt) != c.commitments[seat]) {
+        if (
+            hashVote(caseId, msg.sender, vote, salt, keccak256(bytes(reason)))
+                != c.commitments[seat]
+        ) {
             revert CommitmentMismatch();
         }
         c.votes[seat] = vote;
@@ -328,54 +345,34 @@ contract JudgeCourt is ReentrancyGuard {
     /// @notice Closes a case and settles its Judges. Only the escrow calls this, from `settle`,
     ///         so a ruling and its effect on the campaign always happen in one transaction.
     ///         Pulls `feePaid` from the escrow.
-    function close(uint256 caseId)
+    /// @param hold keep the stake behind PASS votes locked when the outcome is PASS, until
+    ///        `resolve`. Used for rulings that can still be appealed.
+    ///        Also returns the number of PASS votes, so the escrow can tell a split PASS apart.
+    function close(uint256 caseId, bool hold)
         external
         nonReentrant
-        returns (Outcome outcome, uint256 feePaid)
+        returns (Outcome outcome, uint256 feePaid, uint256 pass)
     {
         if (msg.sender != escrow) revert NotEscrow();
         if (!canClose(caseId)) revert NotReadyToClose();
         Case storage c = _cases[caseId];
 
-        if (c.seats < COURT_SIZE) {
+        if (c.seats < c.size) {
             // No court formed: nobody took on a duty, so nobody is penalised.
             outcome = Outcome.VOID;
             for (uint256 i = 0; i < c.seats; i++) {
                 seatedCase[c.judges[i]] = 0;
             }
         } else {
-            uint256 pass;
             uint256 fail;
-            for (uint256 i = 0; i < COURT_SIZE; i++) {
+            for (uint256 i = 0; i < c.size; i++) {
                 if (c.votes[i] == Vote.PASS) pass++;
                 else if (c.votes[i] == Vote.FAIL) fail++;
             }
-            outcome = pass >= 2 ? Outcome.PASS : fail >= 2 ? Outcome.FAIL : Outcome.VOID;
-
-            uint256 present = pass + fail;
-            uint256 forfeited = (COURT_SIZE - present) * c.requiredStake;
-            uint256 share = present == 0 ? 0 : forfeited / present;
-            uint256 fee = outcome == Outcome.VOID ? 0 : c.fee;
-            feePaid = fee * present;
-
-            stakesHeld -= forfeited;
-            sunk += forfeited - share * present;
-            totalBalances += (share + fee) * present;
-
-            for (uint256 i = 0; i < COURT_SIZE; i++) {
-                address judge = c.judges[i];
-                seatedCase[judge] = 0;
-                if (c.votes[i] == Vote.NONE) {
-                    stakeOf[judge] -= c.requiredStake;
-                    if (stakeOf[judge] == 0) {
-                        judgeCount--;
-                        stakedSince[judge] = 0;
-                    }
-                    emit StakeForfeited(caseId, judge, c.requiredStake);
-                } else {
-                    balanceOf[judge] += share + fee;
-                }
-            }
+            uint256 quorum = (uint256(c.size) + 1) / 2;
+            outcome = pass >= quorum ? Outcome.PASS : fail >= quorum ? Outcome.FAIL : Outcome.VOID;
+            c.held = hold && outcome == Outcome.PASS;
+            feePaid = _settleSeats(caseId, c, pass + fail, outcome == Outcome.VOID ? 0 : c.fee);
         }
 
         c.state = CaseState.CLOSED;
@@ -384,20 +381,86 @@ contract JudgeCourt is ReentrancyGuard {
         emit CaseClosed(caseId, outcome, feePaid);
     }
 
+    /// Pays each Judge who revealed `fee` plus an equal share of the stake forfeited by those
+    /// who did not, and locks the stake behind PASS votes when the case is held.
+    function _settleSeats(uint256 caseId, Case storage c, uint256 present, uint256 fee)
+        private
+        returns (uint256 feePaid)
+    {
+        uint256 required = c.requiredStake;
+        uint256 forfeited = (c.size - present) * required;
+        uint256 gain = (present == 0 ? 0 : forfeited / present) + fee;
+        feePaid = fee * present;
+
+        stakesHeld -= forfeited;
+        sunk += forfeited + feePaid - gain * present;
+        totalBalances += gain * present;
+
+        bool held = c.held;
+        for (uint256 i = 0; i < c.size; i++) {
+            address judge = c.judges[i];
+            seatedCase[judge] = 0;
+            if (c.votes[i] == Vote.NONE) {
+                stakeOf[judge] -= required;
+                if (stakeOf[judge] == 0) {
+                    judgeCount--;
+                    stakedSince[judge] = 0;
+                }
+                emit StakeForfeited(caseId, judge, required);
+            } else {
+                balanceOf[judge] += gain;
+                if (held && c.votes[i] == Vote.PASS) lockedOf[judge] += required;
+            }
+        }
+    }
+
+    /// @notice Ends the hold on a PASS ruling. With `slashBps` zero the ruling stood and the
+    ///         stake is simply unlocked. Otherwise a larger court overturned it, and every Judge
+    ///         who voted PASS loses that share of the case's required stake; the total goes to
+    ///         the escrow, which shares it between the appellant and the campaign.
+    function resolve(uint256 caseId, uint256 slashBps)
+        external
+        nonReentrant
+        returns (uint256 slashed)
+    {
+        if (msg.sender != escrow) revert NotEscrow();
+        Case storage c = _cases[caseId];
+        if (!c.held) revert NotHeld();
+        c.held = false;
+        uint256 cut = c.requiredStake * slashBps / 10_000;
+        for (uint256 i = 0; i < c.size; i++) {
+            if (c.votes[i] != Vote.PASS) continue;
+            address judge = c.judges[i];
+            lockedOf[judge] -= c.requiredStake;
+            if (cut == 0) continue;
+            stakeOf[judge] -= cut;
+            slashed += cut;
+            if (stakeOf[judge] == 0) {
+                judgeCount--;
+                stakedSince[judge] = 0;
+            }
+            emit StakeSlashed(caseId, judge, cut);
+        }
+        if (slashed > 0) {
+            stakesHeld -= slashed;
+            token.safeTransfer(escrow, slashed);
+        }
+        emit CaseResolved(caseId, slashed);
+    }
+
     // ----------------------------------------------------------------- views
 
-    /// @notice True once the claim period is over with all three seats taken.
+    /// @notice True once the claim period is over with every seat taken.
     function isSeated(uint256 caseId) public view returns (bool) {
         Case storage c = _cases[caseId];
-        return
-            c.state == CaseState.OPEN && c.seats == COURT_SIZE && block.timestamp >= c.drawDeadline;
+        return c.state == CaseState.OPEN && c.seats == c.size && block.timestamp >= c.drawDeadline;
     }
 
     function canClose(uint256 caseId) public view returns (bool) {
         Case storage c = _cases[caseId];
         if (c.state != CaseState.OPEN || block.timestamp < c.drawDeadline) return false;
-        if (c.seats < COURT_SIZE) return true;
-        return c.reveals == COURT_SIZE || block.timestamp >= c.revealDeadline;
+        if (c.seats < c.size) return true;
+        return c.reveals == c.size || block.timestamp >= c.revealDeadline;
     }
 
     /// @notice A Judge's ticket for a case; lower is better. Reverts until the seed is fixed.
@@ -407,12 +470,15 @@ contract JudgeCourt is ReentrancyGuard {
         return uint256(keccak256(abi.encode(seed, judge)));
     }
 
-    function hashVote(uint256 caseId, address judge, Vote vote, bytes32 salt)
+    /// @param reasonHash keccak256 of the reason text that will be given at reveal.
+    function hashVote(uint256 caseId, address judge, Vote vote, bytes32 salt, bytes32 reasonHash)
         public
         view
         returns (bytes32)
     {
-        return keccak256(abi.encode(block.chainid, address(this), caseId, judge, vote, salt));
+        return keccak256(
+            abi.encode(block.chainid, address(this), caseId, judge, vote, salt, reasonHash)
+        );
     }
 
     function getCase(uint256 caseId) external view returns (Case memory) {
@@ -421,12 +487,12 @@ contract JudgeCourt is ReentrancyGuard {
 
     // -------------------------------------------------------------- internal
 
-    /// @return seat index 0..2, or 3 when `who` does not sit on the case.
+    /// @return seat index, or MAX_SEATS when `who` does not sit on the case.
     function _seatOf(Case storage c, address who) private view returns (uint256) {
         for (uint256 i = 0; i < c.seats; i++) {
             if (c.judges[i] == who) return i;
         }
-        return 3;
+        return MAX_SEATS;
     }
 
     function _fixSeed(uint256 caseId, Case storage c) private {

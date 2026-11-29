@@ -25,6 +25,12 @@ contract CampaignEscrow is ReentrancyGuard, IConflictSource {
         PAID,
         APPEALABLE
     }
+    /// Which court is ruling on the current submission.
+    enum CourtStage {
+        FIRST, // three Judges
+        EXTENSION, // two more, after a split PASS
+        APPEAL // five new Judges, after a PASS was appealed
+    }
     enum EndReason {
         NONE,
         FUNDING_FAILED,
@@ -57,21 +63,25 @@ contract CampaignEscrow is ReentrancyGuard, IConflictSource {
         uint64 deadline; // to submit while AWAITING, to appeal while APPEALABLE
         MilestoneState state;
         uint8 submissions; // 1 = first evidence, 2 = the single correction
-        uint8 courts; // courts opened at the current level (max 2)
-        bool onAppeal; // the open court is the appeal court
-        JudgeCourt.Outcome ruling; // what the first court ruled on the current submission
+        uint8 courts; // courts opened at the current stage (max 2)
+        CourtStage stage;
         address appellant;
         uint256 fees; // Judge fees charged to this milestone so far
         uint256 caseId;
+        uint256 firstCaseId; // first court's PASS whose Judges' stake is held; 0 = none
+        uint256 extensionCaseId; // the same for the extension
         bytes32 evidenceHash;
     }
 
     uint256 public constant MAX_MILESTONES = 8;
     uint256 public constant MAX_TEXT_BYTES = 8192;
     uint256 public constant BPS = 10_000;
-    /// A milestone sees at most two submissions, each ruled by at most two courts (the first
-    /// and one appeal), three fees each.
-    uint256 public constant MAX_FEES_PER_MILESTONE = 12;
+    /// A milestone sees at most two submissions. Each can cost it a first court (3 fees), an
+    /// extension (2) and, when an appeal overturns the PASS, the appeal court (5).
+    uint256 public constant MAX_FEES_PER_MILESTONE = 20;
+    uint256 public constant APPEAL_SEATS = 5;
+    /// Part of the appeal bond that goes to the creator when the appeal changes nothing, in fees.
+    uint256 public constant DELAY_COMPENSATION_FEES = 3;
 
     IERC20 public immutable token;
     JudgeCourt public immutable court;
@@ -85,7 +95,8 @@ contract CampaignEscrow is ReentrancyGuard, IConflictSource {
     mapping(uint256 => uint64[]) private _textBlocks;
     mapping(uint256 => mapping(address => uint256)) public contributionOf;
     mapping(uint256 => mapping(address => bool)) public refundClaimed;
-    /// Appeal bonds: those backing an open appeal plus those returned and not yet withdrawn.
+    /// Appeal bonds backing an open appeal, plus everything credited in `bondCredit` and not yet
+    /// withdrawn (returned bonds, appeal rewards, delay compensation).
     uint256 public bondsHeld;
     mapping(address => uint256) public bondCredit;
 
@@ -111,12 +122,9 @@ contract CampaignEscrow is ReentrancyGuard, IConflictSource {
         string evidence
     );
     event CourtReopened(uint256 indexed campaignId, uint256 indexed milestoneId, uint256 caseId);
-    event Ruled(
-        uint256 indexed campaignId,
-        uint256 indexed milestoneId,
-        JudgeCourt.Outcome ruling,
-        uint64 appealDeadline
-    );
+    event CourtExtended(uint256 indexed campaignId, uint256 indexed milestoneId, uint256 caseId);
+    /// A PASS that can be appealed until `appealDeadline`.
+    event Ruled(uint256 indexed campaignId, uint256 indexed milestoneId, uint64 appealDeadline);
     event Appealed(
         uint256 indexed campaignId,
         uint256 indexed milestoneId,
@@ -125,11 +133,15 @@ contract CampaignEscrow is ReentrancyGuard, IConflictSource {
         uint256 caseId
     );
     /// `overturned` is false both when the appeal court agreed and when no appeal court ruled.
+    /// `slashed` is the stake taken from the Judges who had voted PASS, `reward` the part of it
+    /// paid to the appellant.
     event AppealResolved(
         uint256 indexed campaignId,
         uint256 indexed milestoneId,
         JudgeCourt.Outcome appealOutcome,
-        bool overturned
+        bool overturned,
+        uint256 slashed,
+        uint256 reward
     );
     event BondWithdrawn(address indexed account, uint256 amount);
     event MilestonePassed(uint256 indexed campaignId, uint256 indexed milestoneId, uint256 payout);
@@ -152,7 +164,6 @@ contract CampaignEscrow is ReentrancyGuard, IConflictSource {
     error NothingToSettle();
     error NothingToClaim();
     error AppealClosed();
-    error NoStanding();
 
     constructor(
         IERC20 token_,
@@ -287,21 +298,21 @@ contract CampaignEscrow is ReentrancyGuard, IConflictSource {
         m.state = MilestoneState.IN_REVIEW;
         m.submissions++;
         m.courts = 1;
-        m.onAppeal = false;
-        m.ruling = JudgeCourt.Outcome.NONE;
+        m.stage = CourtStage.FIRST;
         m.appellant = address(0);
         m.evidenceHash = keccak256(bytes(evidence));
-        m.caseId = court.openCase(campaignId, c.current, m.evidenceHash, m.fee, m.budget, 0);
+        m.caseId = _openCourt(campaignId, c.current, m, 0);
         _textBlocks[campaignId].push(uint64(block.number));
         emit EvidenceSubmitted(
             campaignId, c.current, m.submissions, m.caseId, m.evidenceHash, evidence
         );
     }
 
-    /// @notice Contests the first court's ruling on the current submission. The creator may
-    ///         appeal a FAIL, any backer a PASS; once per submission. The appellant posts the
-    ///         appeal court's fees as a bond, and gets it back unless that court agrees with
-    ///         the first one.
+    /// @notice Contests a PASS before it pays out. Anyone may appeal, once per submission.
+    ///         Five Judges who have not seen the case decide; three FAIL votes overturn the
+    ///         PASS. The appellant posts a bond: it comes back in full, with a reward taken
+    ///         from the overturned Judges, when the appeal succeeds; when it changes nothing
+    ///         the bond pays the appeal court and compensates the creator for the delay.
     function appeal(uint256 campaignId) external nonReentrant {
         Campaign storage c = _campaign(campaignId);
         if (c.state != CampaignState.ACTIVE) revert WrongState();
@@ -309,18 +320,14 @@ contract CampaignEscrow is ReentrancyGuard, IConflictSource {
         Milestone storage m = _milestones[campaignId][index];
         if (m.state != MilestoneState.APPEALABLE) revert WrongState();
         if (block.timestamp >= m.deadline) revert AppealClosed();
-        bool standing = m.ruling == JudgeCourt.Outcome.FAIL
-            ? msg.sender == c.creator
-            : contributionOf[campaignId][msg.sender] != 0;
-        if (!standing) revert NoStanding();
 
-        uint256 bond = _appealBond(m);
+        uint256 bond = appealBond(campaignId, index);
         bondsHeld += bond;
         m.appellant = msg.sender;
-        m.onAppeal = true;
+        m.stage = CourtStage.APPEAL;
         m.courts = 1;
         m.state = MilestoneState.IN_REVIEW;
-        m.caseId = court.openCase(campaignId, index, m.evidenceHash, m.fee, m.budget, m.caseId);
+        m.caseId = _openCourt(campaignId, index, m, m.caseId);
         token.safeTransferFrom(msg.sender, address(this), bond);
         emit Appealed(campaignId, index, msg.sender, bond, m.caseId);
     }
@@ -345,65 +352,137 @@ contract CampaignEscrow is ReentrancyGuard, IConflictSource {
             return;
         }
         if (m.state == MilestoneState.APPEALABLE) {
-            // Only the creator can appeal a FAIL, so the creator may give that right up early.
-            bool waived = m.ruling == JudgeCourt.Outcome.FAIL && msg.sender == c.creator;
-            if (block.timestamp < m.deadline && !waived) revert NothingToSettle();
-            _applyRuling(campaignId, c, index, m, m.ruling);
+            if (block.timestamp < m.deadline) revert NothingToSettle();
+            _resolveHeld(m, 0);
+            _applyRuling(campaignId, c, index, m, JudgeCourt.Outcome.PASS);
             return;
         }
 
         if (!court.canClose(m.caseId)) revert NothingToSettle();
-        (JudgeCourt.Outcome outcome, uint256 feePaid) = court.close(m.caseId);
+        CourtStage stage = m.stage;
+        (JudgeCourt.Outcome outcome, uint256 feePaid, uint256 pass) =
+            court.close(m.caseId, stage != CourtStage.APPEAL);
 
         if (outcome == JudgeCourt.Outcome.VOID) {
             if (m.courts == 1) {
                 m.courts = 2;
-                m.caseId =
-                    court.openCase(campaignId, index, m.evidenceHash, m.fee, m.budget, m.caseId);
+                m.caseId = _openCourt(campaignId, index, m, m.caseId);
                 emit CourtReopened(campaignId, index, m.caseId);
-            } else if (m.onAppeal) {
-                // No appeal court could rule: the first ruling stands and the bond goes back.
-                _releaseBond(m.appellant, _appealBond(m));
-                emit AppealResolved(campaignId, index, outcome, false);
-                _applyRuling(campaignId, c, index, m, m.ruling);
+            } else if (stage == CourtStage.APPEAL) {
+                // No appeal court could rule: the PASS stands and the bond goes back.
+                _resolveHeld(m, 0);
+                bondCredit[m.appellant] += appealBond(campaignId, index);
+                emit AppealResolved(campaignId, index, outcome, false, 0, 0);
+                _applyRuling(campaignId, c, index, m, JudgeCourt.Outcome.PASS);
             } else {
+                _resolveHeld(m, 0);
                 _openRefunds(campaignId, c, EndReason.PROTOCOL_FAIL);
             }
             return;
         }
 
-        if (!m.onAppeal) {
-            m.fees += feePaid;
-            c.judgePaid += feePaid;
-            m.ruling = outcome;
-            m.state = MilestoneState.APPEALABLE;
-            m.deadline = uint64(block.timestamp) + appealWindow;
-            emit Ruled(campaignId, index, outcome, m.deadline);
+        if (stage == CourtStage.APPEAL) {
+            _resolveAppeal(campaignId, c, index, m, outcome, feePaid, pass);
             return;
         }
 
-        uint256 bond = _appealBond(m);
-        bool overturned = outcome != m.ruling;
-        if (overturned) {
-            // The appeal was right: the milestone pays for its court, as it would have.
-            m.fees += feePaid;
-            c.judgePaid += feePaid;
-            _releaseBond(m.appellant, bond);
+        m.fees += feePaid;
+        c.judgePaid += feePaid;
+        if (outcome == JudgeCourt.Outcome.FAIL) {
+            // Two FAIL votes of three, or no third PASS vote from the extension.
+            _resolveHeld(m, 0);
+            _applyRuling(campaignId, c, index, m, outcome);
+        } else if (stage == CourtStage.FIRST && pass < 3) {
+            // A split PASS does not stand on its own: a PASS needs three PASS votes. Two more
+            // Judges are drawn, and one PASS vote from them completes it.
+            m.firstCaseId = m.caseId;
+            m.stage = CourtStage.EXTENSION;
+            m.courts = 1;
+            m.caseId = _openCourt(campaignId, index, m, m.caseId);
+            emit CourtExtended(campaignId, index, m.caseId);
         } else {
-            // The appeal changed nothing: its court was paid out of the bond.
-            bondsHeld -= feePaid;
-            _releaseBond(m.appellant, bond - feePaid);
+            if (stage == CourtStage.FIRST) m.firstCaseId = m.caseId;
+            else m.extensionCaseId = m.caseId;
+            m.state = MilestoneState.APPEALABLE;
+            m.deadline = uint64(block.timestamp) + appealWindow;
+            emit Ruled(campaignId, index, m.deadline);
         }
-        emit AppealResolved(campaignId, index, outcome, overturned);
+    }
+
+    function _resolveAppeal(
+        uint256 campaignId,
+        Campaign storage c,
+        uint256 index,
+        Milestone storage m,
+        JudgeCourt.Outcome outcome,
+        uint256 feePaid,
+        uint256 pass
+    ) private {
+        uint256 bond = appealBond(campaignId, index);
+        if (outcome == JudgeCourt.Outcome.PASS) {
+            // The appeal changed nothing: its court is paid out of the bond, and the creator
+            // is compensated for the wait.
+            _resolveHeld(m, 0);
+            uint256 compensation = DELAY_COMPENSATION_FEES * m.fee;
+            bondsHeld -= feePaid;
+            bondCredit[c.creator] += compensation;
+            bondCredit[m.appellant] += bond - feePaid - compensation;
+            emit AppealResolved(campaignId, index, outcome, false, 0, 0);
+        } else {
+            // Overturned. The Judges who voted PASS lose their stake: all of it against four
+            // or five FAIL votes, half when the appeal court itself was split three to two.
+            uint256 failVotes = feePaid / m.fee - pass;
+            uint256 slashed = _resolveHeld(m, failVotes >= 4 ? BPS : BPS / 2);
+            uint256 reward = slashed / 2;
+            // The other half pays the appeal court, then gives back fees this submission
+            // already cost the milestone. Whatever is still left also goes to the appellant.
+            uint256 rest = slashed - reward;
+            if (rest >= feePaid) {
+                uint256 back = rest - feePaid;
+                if (back > m.fees) {
+                    reward += back - m.fees;
+                    back = m.fees;
+                }
+                m.fees -= back;
+                c.judgePaid -= back;
+            } else {
+                m.fees += feePaid - rest;
+                c.judgePaid += feePaid - rest;
+            }
+            bondsHeld += reward;
+            bondCredit[m.appellant] += bond + reward;
+            emit AppealResolved(campaignId, index, outcome, true, slashed, reward);
+        }
         _applyRuling(campaignId, c, index, m, outcome);
     }
 
-    function _appealBond(Milestone storage m) private view returns (uint256) {
-        return 3 * m.fee;
+    /// @notice What an appellant must post: the five fees of the appeal court plus the
+    ///         compensation the creator receives if the appeal changes nothing.
+    function appealBond(uint256 campaignId, uint256 milestoneId) public view returns (uint256) {
+        return (APPEAL_SEATS + DELAY_COMPENSATION_FEES) * _milestones[campaignId][milestoneId].fee;
     }
 
-    function _releaseBond(address to, uint256 amount) private {
-        bondCredit[to] += amount;
+    function _openCourt(uint256 campaignId, uint256 index, Milestone storage m, uint256 excluded)
+        private
+        returns (uint256)
+    {
+        uint8 size = m.stage == CourtStage.FIRST
+            ? 3
+            : m.stage == CourtStage.EXTENSION ? 2 : uint8(APPEAL_SEATS);
+        return court.openCase(campaignId, index, m.evidenceHash, m.fee, m.budget, excluded, size);
+    }
+
+    /// Ends the hold on the PASS votes behind the current submission, slashing them when a
+    /// larger court overturned the ruling.
+    function _resolveHeld(Milestone storage m, uint256 slashBps) private returns (uint256 slashed) {
+        if (m.firstCaseId != 0) {
+            slashed = court.resolve(m.firstCaseId, slashBps);
+            m.firstCaseId = 0;
+        }
+        if (m.extensionCaseId != 0) {
+            slashed += court.resolve(m.extensionCaseId, slashBps);
+            m.extensionCaseId = 0;
+        }
     }
 
     function _applyRuling(

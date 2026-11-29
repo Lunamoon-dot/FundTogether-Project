@@ -204,9 +204,9 @@ function MilestoneCard({ ctx, campaign, index }: { ctx: Ctx; campaign: Campaign;
       : !isCurrent
         ? [campaign.state === CampaignState.REFUNDING ? 'Đã dừng' : 'Chưa tới lượt', 'gray']
         : milestone.state === MilestoneState.IN_REVIEW
-          ? [milestone.onAppeal ? 'Tòa kháng cáo đang xét' : 'Tòa đang xét', 'amber']
+          ? [['Tòa đang xét', 'Phiếu PASS lệch — đang lấy thêm 2 Judge', 'Tòa kháng cáo đang xét'][milestone.stage], 'amber']
           : milestone.state === MilestoneState.APPEALABLE
-            ? [`Tòa phán ${milestone.ruling === Outcome.PASS ? 'PASS' : 'FAIL'} — trong hạn kháng cáo`, 'amber']
+            ? ['Tòa phán PASS — trong hạn kháng cáo', 'amber']
           : [milestone.submissions === 0 ? 'Chờ nộp bằng chứng' : 'Bị FAIL — chờ nộp lại', 'blue']
 
   return (
@@ -243,49 +243,38 @@ function MilestoneCard({ ctx, campaign, index }: { ctx: Ctx; campaign: Campaign;
   )
 }
 
-/** A ruling that can still be appealed: who may appeal, what it costs, what happens otherwise. */
+/** A PASS that can still be appealed: what an appeal costs, and what each result means. */
 function AppealBox({ ctx, campaign, index }: { ctx: Ctx; campaign: Campaign; index: number }) {
   const { snap, me, busy, run } = ctx
   const milestone = campaign.milestones[index]
-  const failed = milestone.ruling === Outcome.FAIL
-  const bond = 3n * milestone.fee
+  const bond = 8n * milestone.fee
   const open = snap.now < milestone.deadline
-  const isCreator = campaign.creator === me
-  const standing = failed ? isCreator : campaign.myContribution > 0n
   const appeal = () =>
     run(async () => {
       await ensureAllowance(me, 'escrow', bond)
       await send(me, { to: 'escrow', fn: 'appeal', args: [campaign.id] })
-    }, 'Đã kháng cáo. Một tòa mới gồm ba Judge khác sẽ xét lại đúng bằng chứng này.')
+    }, 'Đã kháng cáo. Năm Judge chưa từng xét vụ này sẽ xét lại đúng bằng chứng này.')
 
   return (
     <div className="callout amber">
-      <b>Tòa phán {failed ? 'FAIL' : 'PASS'}.</b>{' '}
+      <b>Tòa phán PASS.</b>{' '}
       {open ? `Hạn kháng cáo: ${timeLeft(snap.now, milestone.deadline)}. ` : 'Đã hết hạn kháng cáo. '}
-      {failed
-        ? 'Chỉ creator được kháng cáo phán quyết FAIL.'
-        : 'Backer nào của campaign cũng được kháng cáo phán quyết PASS.'}{' '}
-      Người kháng cáo đặt cược {usdc(bond)} {SYMBOL} (phí của tòa kháng cáo). Tòa kháng cáo phán khác đi thì được
-      trả lại đủ; phán giống tòa đầu thì tiền cược dùng để trả tòa đó.
+      Ai cũng được kháng cáo, một lần cho mỗi lần nộp. Người kháng cáo đặt cược {usdc(bond)} {SYMBOL}. Năm Judge
+      mới xét lại; cần 3 phiếu FAIL để lật phán quyết.
+      <ul>
+        <li>
+          Lật được: nhận lại đủ tiền cược, cộng một nửa số tiền cọc bị phạt của các Judge đã bỏ phiếu PASS.
+        </li>
+        <li>
+          Không lật được: tiền cược trả phí cho tòa kháng cáo và bồi thường {usdc(3n * milestone.fee)} {SYMBOL} cho
+          creator vì bị chậm; phần còn lại trả về.
+        </li>
+      </ul>
       {open && (
         <div className="row">
-          <button disabled={busy || !standing} onClick={appeal}>
+          <button disabled={busy} onClick={appeal}>
             Kháng cáo (cược {usdc(bond)} {SYMBOL})
           </button>
-          {failed && isCreator && (
-            <button
-              className="primary"
-              disabled={busy}
-              onClick={() =>
-                run(
-                  () => send(me, { to: 'escrow', fn: 'settle', args: [campaign.id] }),
-                  milestone.submissions === 1 ? 'Đã chấp nhận phán quyết. Bạn có thể nộp lại.' : 'Đã chấp nhận phán quyết.',
-                )
-              }
-            >
-              Chấp nhận phán quyết{milestone.submissions === 1 ? ' và nộp lại' : ''}
-            </button>
-          )}
         </div>
       )}
     </div>
@@ -335,12 +324,14 @@ export function CaseBox({ ctx, c }: { ctx: Ctx; c: Case }) {
   const seedFixed = BigInt(c.seed) !== 0n
   let headline: string
   if (c.state === CaseState.DRAWING) {
-    headline = claiming ? `Đang nhận ghế (${c.seats}/3) · ${timeLeft(snap.now, c.drawDeadline)}` : 'Không đủ 3 Judge nhận ghế'
+    headline = claiming
+      ? `Đang nhận ghế (${c.seats}/${c.size}) · ${timeLeft(snap.now, c.drawDeadline)}`
+      : `Không đủ ${c.size} Judge nhận ghế`
   } else if (c.state === CaseState.SEATED) {
-    const revealOpen = c.commits === 3 || snap.now >= c.commitDeadline
+    const revealOpen = c.commits === c.size || snap.now >= c.commitDeadline
     headline = !revealOpen
-      ? `Đang commit (${c.commits}/3) · ${timeLeft(snap.now, c.commitDeadline)}`
-      : `Đang reveal (${c.reveals}/3) · ${timeLeft(snap.now, c.revealDeadline)}`
+      ? `Đang commit (${c.commits}/${c.size}) · ${timeLeft(snap.now, c.commitDeadline)}`
+      : `Đang reveal (${c.reveals}/${c.size}) · ${timeLeft(snap.now, c.revealDeadline)}`
   } else {
     headline = `Kết quả: ${OUTCOMES[c.outcome]}`
   }
@@ -351,11 +342,17 @@ export function CaseBox({ ctx, c }: { ctx: Ctx; c: Case }) {
     <div className="case">
       <div className="titlerow">
         <h4>
-          {c.isAppeal ? 'Tòa kháng cáo' : 'Tòa'} #{String(c.id)}
+          {{ first: 'Tòa', extension: 'Tòa mở rộng (thêm 2 Judge)', appeal: 'Tòa kháng cáo (5 Judge)' }[c.kind]} #{String(c.id)}
           {c.excludedCaseId > 0n && (
             <span className="muted">
               {' '}
-              · {snap.cases.find((x) => x.id === c.excludedCaseId)?.outcome === Outcome.VOID ? 'lập lại sau' : 'xét lại phán quyết của'} tòa #
+              ·{' '}
+              {snap.cases.find((x) => x.id === c.excludedCaseId)?.outcome === Outcome.VOID
+                ? 'lập lại sau'
+                : c.kind === 'extension'
+                  ? 'bổ sung phiếu cho'
+                  : 'xét lại phán quyết của'}{' '}
+              tòa #
               {String(c.excludedCaseId)}
             </span>
           )}
@@ -363,12 +360,18 @@ export function CaseBox({ ctx, c }: { ctx: Ctx; c: Case }) {
         </h4>
         <span className={`badge ${tone}`}>{headline}</span>
       </div>
+      {c.held && (
+        <p className="muted">
+          Tiền cọc của các Judge đã bỏ phiếu PASS đang bị giữ cho tới khi hết hạn kháng cáo hoặc tòa kháng cáo phán
+          xong.
+        </p>
+      )}
       {c.seats > 0 && (
         <ul className="seats">
           {c.judges.slice(0, c.seats).map((judge, seat) => {
             const vote = c.votes[seat]
             const committed = BigInt(c.commitments[seat]) !== 0n
-            const full = c.seats === 3
+            const full = c.seats === c.size
             const text =
               vote !== Vote.NONE
                 ? `đã reveal: ${vote === Vote.PASS ? 'PASS' : 'FAIL'}`

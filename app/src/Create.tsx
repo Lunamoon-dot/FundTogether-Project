@@ -36,7 +36,7 @@ export function CreateCampaign({ ctx }: { ctx: Ctx }) {
     if (!row.criteria.trim()) problems.push(`Milestone ${i + 1} cần ít nhất một tiêu chí nghiệm thu.`)
     const judgeFee = ((budgets[i] ?? 0n) * feeBps) / 10000n
     if (judgeFee === 0n) problems.push(`Milestone ${i + 1}: phí cho mỗi Judge đang bằng 0.`)
-    else if ((budgets[i] ?? 0n) <= 12n * judgeFee) problems.push('Tỉ lệ phí Judge quá cao: phải dưới 8,33%.')
+    else if ((budgets[i] ?? 0n) <= 20n * judgeFee) problems.push('Tỉ lệ phí Judge quá cao: phải dưới 5%.')
     if (!(Number(row.days) > 0)) problems.push(`Milestone ${i + 1} cần thời hạn nộp lớn hơn 0 ngày.`)
   })
   if (!(Number(fundingDays) > 0)) problems.push('Thời gian gọi vốn phải lớn hơn 0 ngày.')
@@ -73,7 +73,7 @@ export function CreateCampaign({ ctx }: { ctx: Ctx }) {
       <h1>Tạo campaign</h1>
       <p className="muted">
         Mọi thứ dưới đây đóng băng ngay khi tạo: goal, milestone, ngân sách, tiêu chí. Tiền chỉ đến tay bạn theo từng
-        milestone, sau khi tòa 3 Judge bỏ phiếu PASS.
+        milestone, sau khi có đủ 3 phiếu PASS của các Judge.
       </p>
       <section className="panel form">
         <label>
@@ -155,9 +155,9 @@ export function CreateCampaign({ ctx }: { ctx: Ctx }) {
 
       <section className="panel">
         <p>
-          Goal: <b>{usdc(goal)} {SYMBOL}</b> (tổng ngân sách các milestone). Mỗi lần tòa ra phán quyết, tối đa{' '}
-          {(Number(feeBps) * 3) / 100}% ngân sách của milestone đó được trả cho ba Judge. Kháng cáo bị bác thì bên
-          kháng cáo trả phí tòa kháng cáo.
+          Goal: <b>{usdc(goal)} {SYMBOL}</b> (tổng ngân sách các milestone). Mỗi Judge có phiếu hợp lệ nhận{' '}
+          {Number(feeBps) / 100}% ngân sách của milestone: 3 Judge cho một lần xét, thêm 2 Judge nếu phiếu PASS
+          không nhất trí. Kháng cáo không lật được phán quyết thì bên kháng cáo trả phí tòa kháng cáo.
         </p>
         {problems.length > 0 && (
           <ul className="problems">

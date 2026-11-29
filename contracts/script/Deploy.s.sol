@@ -7,7 +7,7 @@ import { CampaignEscrow } from "../src/CampaignEscrow.sol";
 import { JudgeCourt } from "../src/JudgeCourt.sol";
 
 /// Local demo deployment on Anvil. Uses Anvil's public test mnemonic: never use it elsewhere.
-/// Accounts 0-11 receive 10,000 mUSDC each; accounts 5-11 each stake 200 mUSDC as Judges.
+/// Accounts 0-19 receive 10,000 mUSDC each; accounts 5-19 each stake 200 mUSDC as Judges.
 contract Deploy is Script {
     string internal constant MNEMONIC =
         "test test test test test test test test test test test junk";
@@ -20,13 +20,13 @@ contract Deploy is Script {
         CampaignEscrow escrow = new CampaignEscrow(
             usdc, 1 * USDC, 3 days, 2 days, 20 * USDC, 500, 0, 1 days, 1 days, 1 days
         );
-        for (uint32 i = 0; i < 12; i++) {
+        for (uint32 i = 0; i < 20; i++) {
             usdc.mint(vm.addr(vm.deriveKey(MNEMONIC, i)), 10_000 * USDC);
         }
         vm.stopBroadcast();
 
         JudgeCourt court = escrow.court();
-        for (uint32 i = 5; i < 12; i++) {
+        for (uint32 i = 5; i < 20; i++) {
             vm.startBroadcast(vm.deriveKey(MNEMONIC, i));
             usdc.approve(address(court), type(uint256).max);
             court.stake(200 * USDC);

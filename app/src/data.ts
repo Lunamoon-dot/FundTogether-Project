@@ -7,6 +7,8 @@ export const CampaignState = { FUNDING: 1, ACTIVE: 2, COMPLETED: 3, REFUNDING: 4
 export const MilestoneState = { AWAITING: 0, IN_REVIEW: 1, PAID: 2, APPEALABLE: 3 } as const
 /** Derived from the contract's OPEN/CLOSED and the clock: claiming seats, voting, closed. */
 export const CaseState = { DRAWING: 1, SEATED: 2, CLOSED: 3 } as const
+/** Which court is ruling on the current submission. */
+export const CourtStage = { FIRST: 0, EXTENSION: 1, APPEAL: 2 } as const
 export const Vote = { NONE: 0, PASS: 1, FAIL: 2 } as const
 export const Outcome = { NONE: 0, PASS: 1, FAIL: 2, VOID: 3 } as const
 
@@ -24,9 +26,10 @@ export type Submission = { milestoneId: number; submission: number; caseId: bigi
 export type Milestone = {
   budget: bigint
   fee: bigint
-  onAppeal: boolean
-  ruling: number
+  stage: number
   appellant: Address
+  firstCaseId: bigint
+  extensionCaseId: bigint
   submitWindow: bigint
   deadline: bigint
   state: number
@@ -72,8 +75,11 @@ export type Case = {
   myTicket: bigint | null
   /** Public reasons given at reveal, by seat; empty until that seat reveals. */
   reasons: string[]
-  /** True for the court that hears an appeal (and its re-formed replacement). */
-  isAppeal: boolean
+  /** Seats this court needs: 3 for a first court, 2 for its extension, 5 for an appeal court. */
+  size: number
+  kind: 'first' | 'extension' | 'appeal'
+  /** PASS voters' stake is still locked: the ruling can be appealed, or is under appeal. */
+  held: boolean
   state: number
   outcome: number
   drawDeadline: bigint
@@ -100,6 +106,8 @@ export type Snapshot = {
     token: bigint
     stake: bigint
     stakedSince: bigint
+    /** Stake behind PASS votes that can still be appealed. */
+    locked: bigint
     seatedCase: bigint
     courtBalance: bigint
     bondCredit: bigint
@@ -200,7 +208,7 @@ export async function loadSnapshot(me: Address): Promise<Snapshot> {
   const cases = await Promise.all(
     range(caseCount).map(async (id): Promise<Case> => {
       const raw = await read(court, 'getCase', [id])
-      const seated = raw.seats === 3 && block.timestamp >= raw.drawDeadline
+      const seated = raw.seats === raw.size && block.timestamp >= raw.drawDeadline
       const state = raw.state === 2 ? CaseState.CLOSED : seated ? CaseState.SEATED : CaseState.DRAWING
       const claimable = raw.state === 1 && block.timestamp < raw.drawDeadline && raw.seed !== ZERO_SEED
       const myTicket = claimable ? ((await read(court, 'ticketOf', [id, me])) as bigint) : null
@@ -222,22 +230,18 @@ export async function loadSnapshot(me: Address): Promise<Snapshot> {
         state,
         myTicket,
         reasons,
-        isAppeal: false,
+        kind: raw.size === 5 ? 'appeal' : raw.size === 2 ? 'extension' : 'first',
       }
     }),
   )
-  // A court that follows a void one inherits its level; one that follows a ruling hears the appeal.
-  for (const c of cases) {
-    const previous = cases.find((x) => x.id === c.excludedCaseId)
-    if (previous) c.isAppeal = previous.outcome === Outcome.VOID ? previous.isAppeal : true
-  }
-  const [token, stake, stakedSince, seatedCase, courtBalance, bondCredit] = await Promise.all([
+  const [token, stake, stakedSince, seatedCase, courtBalance, bondCredit, locked] = await Promise.all([
     publicClient.readContract({ address: addresses.token, abi: abis.token, functionName: 'balanceOf', args: [me] }),
     read(court, 'stakeOf', [me]),
     read(court, 'stakedSince', [me]),
     read(court, 'seatedCase', [me]),
     read(court, 'balanceOf', [me]),
     read(escrow, 'bondCredit', [me]),
+    read(court, 'lockedOf', [me]),
   ])
 
   return {
@@ -250,7 +254,7 @@ export async function loadSnapshot(me: Address): Promise<Snapshot> {
     stakeMaturity,
     appealWindow: BigInt(appealWindow),
     minContribution,
-    me: { address: me, token: token as bigint, stake, stakedSince: BigInt(stakedSince), seatedCase, courtBalance, bondCredit },
+    me: { address: me, token: token as bigint, stake, stakedSince: BigInt(stakedSince), locked, seatedCase, courtBalance, bondCredit },
   }
 }
 
@@ -319,8 +323,8 @@ export function canSettle(campaign: Campaign, cases: Case[], now: bigint): boole
   if (milestone.state === MilestoneState.APPEALABLE) return now >= milestone.deadline
   const current = cases.find((c) => c.id === milestone.caseId)
   if (!current) return false
-  if (current.state === CaseState.DRAWING) return now >= current.drawDeadline // fewer than three seats: void
-  return current.state === CaseState.SEATED && (current.reveals === 3 || now >= current.revealDeadline)
+  if (current.state === CaseState.DRAWING) return now >= current.drawDeadline // seats left empty: void
+  return current.state === CaseState.SEATED && (current.reveals === current.size || now >= current.revealDeadline)
 }
 
 /** Stake each Judge must hold to sit on a case about this much money. */
@@ -333,7 +337,11 @@ export function requiredStake(snap: Snapshot, value: bigint): bigint {
 export function claimBlocker(snap: Snapshot, c: Case, campaign: Campaign | undefined): string | null {
   const me = snap.me
   if (me.seatedCase !== 0n) return me.seatedCase === c.id ? 'Bạn đang giữ một ghế ở vụ này.' : 'Bạn đang giữ ghế ở một vụ khác.'
-  if (me.stake < c.requiredStake) return 'Tiền cọc của bạn thấp hơn mức vụ này yêu cầu.'
+  if (me.stake - me.locked < c.requiredStake) {
+    return me.locked > 0n
+      ? 'Phần cọc chưa bị giữ của bạn thấp hơn mức vụ này yêu cầu.'
+      : 'Tiền cọc của bạn thấp hơn mức vụ này yêu cầu.'
+  }
   if (me.stakedSince + snap.stakeMaturity > c.openedAt) return 'Tiền cọc của bạn được nạp quá gần lúc vụ này mở.'
   if (campaign && (campaign.creator === me.address || campaign.myContribution > 0n)) {
     return 'Bạn là creator hoặc backer của campaign này.'
@@ -344,8 +352,9 @@ export function claimBlocker(snap: Snapshot, c: Case, campaign: Campaign | undef
     if (previous.judges.slice(0, previous.seats).includes(me.address)) return 'Bạn đã ngồi một tòa trước của vụ này.'
     id = previous.excludedCaseId
   }
-  if (c.myTicket !== null && c.seats === 3 && c.myTicket >= c.tickets.reduce((a, b) => (a > b ? a : b))) {
-    return 'Vé của bạn không tốt hơn ba vé đang giữ ghế.'
+  const held = c.tickets.slice(0, c.size)
+  if (c.myTicket !== null && c.seats === c.size && c.myTicket >= held.reduce((a, b) => (a > b ? a : b))) {
+    return 'Vé của bạn không tốt hơn các vé đang giữ ghế.'
   }
   return null
 }

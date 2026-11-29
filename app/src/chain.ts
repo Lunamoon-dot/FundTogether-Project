@@ -78,6 +78,14 @@ const LABELS = [
   'Judge 5',
   'Judge 6',
   'Judge 7',
+  'Judge 8',
+  'Judge 9',
+  'Judge 10',
+  'Judge 11',
+  'Judge 12',
+  'Judge 13',
+  'Judge 14',
+  'Judge 15',
 ]
 
 export const demoAccounts = isLocal
@@ -221,11 +229,10 @@ const ERRORS: Record<string, string> = {
   NothingToSettle: 'Chưa có gì để chốt: chưa tới hạn, hoặc tòa chưa xong.',
   NothingToClaim: 'Không có khoản nào để nhận.',
   AppealClosed: 'Đã hết hạn kháng cáo.',
-  NoStanding: 'Chỉ creator được kháng cáo phán quyết FAIL, và chỉ backer được kháng cáo phán quyết PASS.',
   InvalidReason: 'Cần ghi lý do cho phiếu của bạn (tối đa 2.048 byte).',
   ZeroAmount: 'Số tiền phải lớn hơn 0.',
   StakeLocked: 'Bạn đang giữ một ghế nên tiền cọc đang bị khóa.',
-  InsufficientStake: 'Số rút lớn hơn tiền cọc bạn đang có.',
+  InsufficientStake: 'Số rút lớn hơn phần tiền cọc bạn được rút (phần đứng sau phiếu PASS còn trong hạn kháng cáo bị giữ lại).',
   WrongCaseState: 'Vụ xét này đã đóng.',
   DrawClosed: 'Đã hết hạn nhận ghế.',
   SeedUnavailable: 'Chưa có số ngẫu nhiên cho vụ xét này: chờ block kế tiếp, hoặc đã quá muộn để chốt.',

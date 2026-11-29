@@ -46,7 +46,7 @@ function stopAnvil() {
 
 console.log('[1/3] Khởi động Anvil (chain 31337, cổng 8545)…')
 stopAnvil()
-const anvil = spawn(...foundry('exec anvil --host 0.0.0.0 --chain-id 31337 --accounts 12 --silent', { stdio: 'inherit' }))
+const anvil = spawn(...foundry('exec anvil --host 0.0.0.0 --chain-id 31337 --accounts 20 --silent', { stdio: 'inherit' }))
 let ready = false
 for (let i = 0; i < 60 && !ready; i++) {
   await new Promise((done) => setTimeout(done, 500))

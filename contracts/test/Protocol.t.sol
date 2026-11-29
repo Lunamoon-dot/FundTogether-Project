@@ -20,8 +20,8 @@ contract ProtocolTest is Base {
         vm.expectRevert(CampaignEscrow.InvalidTerms.selector); // budgets do not add up to goal
         escrow.createCampaign(99 * USDC, deadline, RATE, budgets, windows, "t");
 
-        vm.expectRevert(CampaignEscrow.InvalidTerms.selector); // twelve fees would eat the budget
-        escrow.createCampaign(100 * USDC, deadline, 834, budgets, windows, "t");
+        vm.expectRevert(CampaignEscrow.InvalidTerms.selector); // twenty fees would eat the budget
+        escrow.createCampaign(100 * USDC, deadline, 500, budgets, windows, "t");
 
         vm.expectRevert(CampaignEscrow.InvalidTerms.selector); // Judges must be paid
         escrow.createCampaign(100 * USDC, deadline, 0, budgets, windows, "t");
@@ -230,7 +230,7 @@ contract ProtocolTest is Base {
         assertEq(uint8(c.endReason), uint8(CampaignEscrow.EndReason.PROTOCOL_FAIL));
         assertEq(c.refundPool, 1000 * USDC);
         assertEq(court.sunk(), 6 * BOND); // rule 15: nobody revealed, the stakes are locked
-        assertEq(court.stakesHeld(), 6 * (STAKE - BOND));
+        assertEq(court.stakesHeld(), judges.length * STAKE - 6 * BOND);
     }
 
     /// Rules 10, 8: without Judges no court forms; the claim deadline is an exit.
@@ -350,7 +350,7 @@ contract ProtocolTest is Base {
         vm.roll(block.number + 1);
         court.fixSeed(caseId);
 
-        // Sort the six Judges by ticket, best first.
+        // Sort the Judges by ticket, best first.
         address[] memory order = new address[](judges.length);
         for (uint256 i = 0; i < judges.length; i++) {
             order[i] = judges[i];
@@ -435,7 +435,8 @@ contract ProtocolTest is Base {
         court.reveal(caseId, pass, _salt(seated[0]), "reason");
 
         // A Judge who copies another's commitment cannot reveal it: the hash binds the Judge.
-        bytes32 copied = court.hashVote(caseId, seated[0], pass, _salt(seated[0]));
+        bytes32 copied =
+            court.hashVote(caseId, seated[0], pass, _salt(seated[0]), keccak256("reason"));
         vm.prank(seated[1]);
         court.commit(caseId, copied);
         _commit(caseId, seated[2], pass);
@@ -495,7 +496,9 @@ contract ProtocolTest is Base {
         assertEq(court.stakeOf(seated[2]), STAKE - BOND);
         assertEq(court.stakeOf(seated[0]), STAKE);
         assertEq(escrow.getCampaign(id).judgePaid, 2 * FEE);
-        assertEq(escrow.getCampaign(id).creatorCredited, 600 * USDC - 2 * FEE);
+        // Rule 13b: two PASS votes are a ruling of this court, not yet a PASS of the milestone.
+        assertEq(uint8(_milestone(id).stage), uint8(CampaignEscrow.CourtStage.EXTENSION));
+        assertEq(escrow.getCampaign(id).creatorCredited, 0);
     }
 
     // ---------------------------------------------------------- 4.4 Judge pay
@@ -537,7 +540,7 @@ contract ProtocolTest is Base {
         windows[0] = DAY;
         vm.startPrank(creator);
         uint256 id = odd.createCampaign(
-            100 * USDC, uint64(block.timestamp) + DAY, 600, budgets, windows, "t"
+            100 * USDC, uint64(block.timestamp) + DAY, 400, budgets, windows, "t"
         );
         vm.stopPrank();
         vm.startPrank(alice);
@@ -553,10 +556,11 @@ contract ProtocolTest is Base {
             oddCourt.claimSeat(1);
         }
         vm.warp(oddCourt.getCase(1).drawDeadline);
-        address[3] memory seated = oddCourt.getCase(1).judges;
+        address[5] memory seated = oddCourt.getCase(1).judges;
         for (uint256 i = 0; i < 2; i++) {
-            bytes32 commitment =
-                oddCourt.hashVote(1, seated[i], JudgeCourt.Vote.PASS, _salt(seated[i]));
+            bytes32 commitment = oddCourt.hashVote(
+                1, seated[i], JudgeCourt.Vote.PASS, _salt(seated[i]), keccak256("reason")
+            );
             vm.prank(seated[i]);
             oddCourt.commit(1, commitment);
         }
@@ -569,14 +573,14 @@ contract ProtocolTest is Base {
         odd.settle(id);
 
         assertEq(oddCourt.sunk(), 1);
-        assertEq(oddCourt.balanceOf(seated[0]), FEE + BOND / 2);
+        assertEq(oddCourt.balanceOf(seated[0]), 4 * USDC + BOND / 2);
         assertEq(
             usdc.balanceOf(address(oddCourt)),
             oddCourt.stakesHeld() + oddCourt.totalBalances() + oddCourt.sunk()
         );
     }
 
-    // ------------------------------------------------------------ 4.7 appeal
+    // ------------------------------------------- 4.5 three PASS votes, appeal
 
     /// Rule 22: the fee follows the milestone budget, at the rate frozen in the terms.
     function test_fee_followsMilestoneBudget() public {
@@ -592,10 +596,18 @@ contract ProtocolTest is Base {
         uint256 id = _createFunded();
         uint256 caseId = _submit(id);
         address[3] memory seated = _draw(caseId);
-        for (uint256 i = 0; i < 3; i++) {
-            _commit(caseId, seated[i], JudgeCourt.Vote.PASS);
-        }
+        bytes32 commitment = court.hashVote(
+            caseId, seated[0], JudgeCourt.Vote.PASS, _salt(seated[0]), keccak256("criterion 1 met")
+        );
+        vm.prank(seated[0]);
+        court.commit(caseId, commitment);
+        _commit(caseId, seated[1], JudgeCourt.Vote.PASS);
+        _commit(caseId, seated[2], JudgeCourt.Vote.PASS);
+        _reveal(caseId, seated[1], JudgeCourt.Vote.PASS);
         vm.startPrank(seated[0]);
+        // The reasons were fixed when the vote was committed: another Judge's cannot be copied.
+        vm.expectRevert(JudgeCourt.CommitmentMismatch.selector);
+        court.reveal(caseId, JudgeCourt.Vote.PASS, _salt(seated[0]), "reason");
         vm.expectRevert(JudgeCourt.InvalidReason.selector);
         court.reveal(caseId, JudgeCourt.Vote.PASS, _salt(seated[0]), "");
         vm.expectRevert(JudgeCourt.InvalidReason.selector);
@@ -606,22 +618,100 @@ contract ProtocolTest is Base {
         assertEq(court.getCase(caseId).revealBlocks[0], block.number);
     }
 
-    /// Rules 23, 24: a ruling pays nobody until the appeal period is over.
-    function test_ruling_waitsForAppealPeriod() public {
+    /// Rule 13b: a split PASS draws two more Judges, and one PASS vote from them completes it.
+    function test_splitPass_drawsTwoMoreJudges() public {
         uint256 id = _createFunded();
-        _runCourt(_submit(id), _allPass());
+        address[3] memory first = _runCourt(
+            _submit(id), _votes(JudgeCourt.Vote.PASS, JudgeCourt.Vote.PASS, JudgeCourt.Vote.FAIL)
+        );
+        escrow.settle(id);
+
+        uint256 caseId = _caseOf(id);
+        assertEq(court.getCase(caseId).size, 2);
+        assertEq(uint8(_milestone(id).state), uint8(CampaignEscrow.MilestoneState.IN_REVIEW));
+        vm.roll(block.number + 1);
+        vm.prank(first[2]);
+        vm.expectRevert(JudgeCourt.Conflicted.selector);
+        court.claimSeat(caseId);
+
+        address[5] memory more = _runPanel(caseId, _two(JudgeCourt.Vote.PASS, JudgeCourt.Vote.FAIL));
+        escrow.settle(id);
+        assertEq(uint8(_milestone(id).state), uint8(CampaignEscrow.MilestoneState.APPEALABLE));
+        assertEq(court.lockedOf(first[0]), BOND);
+        assertEq(court.lockedOf(first[2]), 0); // voted FAIL: nothing to answer for
+        assertEq(court.lockedOf(more[0]), BOND);
+        assertEq(court.lockedOf(more[1]), 0);
+
+        vm.warp(_milestone(id).deadline);
+        escrow.settle(id);
+        assertEq(escrow.getCampaign(id).creatorCredited, 600 * USDC - 5 * FEE);
+        assertEq(court.lockedOf(first[0]), 0);
+        assertEq(court.lockedOf(more[0]), 0);
+    }
+
+    /// Rule 13b: without a third PASS vote the submission fails, and nobody is penalised.
+    function test_splitPass_withoutThirdPassVote_fails() public {
+        uint256 id = _createFunded();
+        address[3] memory first = _runCourt(
+            _submit(id), _votes(JudgeCourt.Vote.PASS, JudgeCourt.Vote.PASS, JudgeCourt.Vote.FAIL)
+        );
+        escrow.settle(id);
+        _runPanel(_caseOf(id), _two(JudgeCourt.Vote.FAIL, JudgeCourt.Vote.FAIL));
+        escrow.settle(id);
+
+        CampaignEscrow.Milestone memory m = _milestone(id);
+        assertEq(uint8(m.state), uint8(CampaignEscrow.MilestoneState.AWAITING));
+        assertEq(m.fees, 5 * FEE);
+        assertEq(court.lockedOf(first[0]), 0);
+        assertEq(court.stakeOf(first[0]), STAKE);
+    }
+
+    /// Rules 8, 13b: an extension that cannot form twice ends the campaign like any court.
+    function test_extension_voidTwice_protocolFail() public {
+        uint256 id = _createFunded();
+        address[3] memory first = _runCourt(
+            _submit(id), _votes(JudgeCourt.Vote.PASS, JudgeCourt.Vote.PASS, JudgeCourt.Vote.FAIL)
+        );
+        escrow.settle(id);
+        vm.warp(block.timestamp + DAY); // nobody claims a seat
+        escrow.settle(id);
+        vm.warp(block.timestamp + DAY);
+        escrow.settle(id);
+        assertEq(
+            uint8(escrow.getCampaign(id).endReason), uint8(CampaignEscrow.EndReason.PROTOCOL_FAIL)
+        );
+        assertEq(escrow.getCampaign(id).refundPool, 1000 * USDC - 3 * FEE);
+        assertEq(court.lockedOf(first[0]), 0);
+    }
+
+    /// Rules 22, 23: a PASS pays nobody until the appeal period is over, and the stake behind
+    /// it stays locked that long.
+    function test_pass_waitsForAppealPeriod() public {
+        uint256 id = _createFunded();
+        address[3] memory first = _runCourt(_submit(id), _allPass());
         escrow.settle(id);
 
         CampaignEscrow.Milestone memory m = _milestone(id);
         assertEq(uint8(m.state), uint8(CampaignEscrow.MilestoneState.APPEALABLE));
-        assertEq(uint8(m.ruling), uint8(JudgeCourt.Outcome.PASS));
         assertEq(m.deadline, block.timestamp + 2 * DAY);
         assertEq(escrow.getCampaign(id).creatorCredited, 0);
+        vm.prank(creator); // nobody can hurry a PASS along
         vm.expectRevert(CampaignEscrow.NothingToSettle.selector);
         escrow.settle(id);
-        vm.prank(creator); // the creator cannot hurry a PASS along
-        vm.expectRevert(CampaignEscrow.NothingToSettle.selector);
-        escrow.settle(id);
+
+        // The Judge is free to sit again, but not with the stake that backs this ruling.
+        assertEq(court.seatedCase(first[0]), 0);
+        assertEq(court.lockedOf(first[0]), BOND);
+        vm.startPrank(first[0]);
+        vm.expectRevert(JudgeCourt.InsufficientStake.selector);
+        court.unstake(STAKE - BOND + 1);
+        court.unstake(STAKE - BOND);
+        vm.stopPrank();
+        uint256 other = _submit(_createFunded());
+        vm.roll(block.number + 1);
+        vm.prank(first[0]);
+        vm.expectRevert(JudgeCourt.StakeTooLow.selector);
+        court.claimSeat(other);
 
         vm.warp(m.deadline);
         vm.prank(alice);
@@ -629,10 +719,24 @@ contract ProtocolTest is Base {
         escrow.appeal(id);
         escrow.settle(id);
         assertEq(escrow.getCampaign(id).creatorCredited, 600 * USDC - 3 * FEE);
+        assertEq(court.lockedOf(first[0]), 0);
+        vm.prank(first[0]);
+        court.unstake(BOND);
     }
 
-    /// Rule 24: only a party with money at stake in the ruling may appeal it.
-    function test_appeal_standing() public {
+    /// Rule 22: a FAIL is final at once; the creator's second chance is the correction.
+    function test_fail_cannotBeAppealed() public {
+        uint256 id = _createFunded();
+        _runCourt(_submit(id), _allFail());
+        escrow.settle(id);
+        assertEq(uint8(_milestone(id).state), uint8(CampaignEscrow.MilestoneState.AWAITING));
+        vm.prank(creator);
+        vm.expectRevert(CampaignEscrow.WrongState.selector);
+        escrow.appeal(id);
+    }
+
+    /// Rule 23: anyone may appeal a PASS, once per submission.
+    function test_appeal_anyoneOnce() public {
         uint256 id = _createFunded();
         _runCourt(_submit(id), _allPass());
         vm.prank(alice);
@@ -640,21 +744,22 @@ contract ProtocolTest is Base {
         escrow.appeal(id);
         escrow.settle(id);
 
-        vm.prank(creator);
-        vm.expectRevert(CampaignEscrow.NoStanding.selector); // a PASS is the backers' to contest
+        address stranger = makeAddr("stranger");
+        _fundAccount(stranger);
+        uint256 before = usdc.balanceOf(stranger);
+        vm.prank(stranger);
         escrow.appeal(id);
-        vm.prank(judges[0]);
-        vm.expectRevert(CampaignEscrow.NoStanding.selector);
-        escrow.appeal(id);
-        vm.prank(bob);
-        escrow.appeal(id);
+        assertEq(before - usdc.balanceOf(stranger), APPEAL_BOND);
+        assertEq(escrow.appealBond(id, 0), APPEAL_BOND);
+        assertEq(escrow.bondsHeld(), APPEAL_BOND);
+        assertEq(court.getCase(_caseOf(id)).size, 5);
         vm.prank(alice);
-        vm.expectRevert(CampaignEscrow.WrongState.selector); // one appeal per submission
+        vm.expectRevert(CampaignEscrow.WrongState.selector);
         escrow.appeal(id);
     }
 
-    /// Rules 24-26: a backer's appeal overturns a PASS; the bond comes back and the milestone
-    /// pays for both courts. New Judges only.
+    /// Rules 24-26: five new Judges overturn a PASS. The Judges who voted PASS lose their
+    /// stake; half rewards the appellant, the rest pays the appeal court and returns fees.
     function test_appeal_overturnsPass() public {
         uint256 id = _createFunded();
         address[3] memory first = _runCourt(_submit(id), _allPass());
@@ -663,16 +768,14 @@ contract ProtocolTest is Base {
         uint256 before = usdc.balanceOf(alice);
         vm.prank(alice);
         escrow.appeal(id);
-        assertEq(before - usdc.balanceOf(alice), APPEAL_BOND);
-        assertEq(escrow.bondsHeld(), APPEAL_BOND);
         uint256 caseId = _caseOf(id);
         vm.roll(block.number + 1);
         vm.prank(first[0]);
         vm.expectRevert(JudgeCourt.Conflicted.selector);
         court.claimSeat(caseId);
 
-        address[3] memory second = _runCourt(caseId, _allFail());
-        for (uint256 i = 0; i < 3; i++) {
+        address[5] memory second = _runPanel(caseId, _fiveOf(JudgeCourt.Vote.FAIL));
+        for (uint256 i = 0; i < 5; i++) {
             for (uint256 j = 0; j < 3; j++) {
                 assertTrue(second[i] != first[j]);
             }
@@ -681,62 +784,93 @@ contract ProtocolTest is Base {
 
         CampaignEscrow.Milestone memory m = _milestone(id);
         assertEq(uint8(m.state), uint8(CampaignEscrow.MilestoneState.AWAITING)); // correction
-        assertEq(m.fees, 6 * FEE);
         assertEq(escrow.getCampaign(id).creatorCredited, 0);
-        assertEq(escrow.bondCredit(alice), APPEAL_BOND);
+        for (uint256 i = 0; i < 3; i++) {
+            assertEq(court.stakeOf(first[i]), STAKE - BOND);
+            assertEq(court.lockedOf(first[i]), 0);
+        }
+        // 90 slashed: 45 to the appellant, 30 to the appeal court, 15 back to the milestone.
+        assertEq(m.fees, 3 * FEE - 15 * USDC);
+        assertEq(escrow.getCampaign(id).judgePaid, m.fees);
+        assertEq(escrow.bondCredit(alice), APPEAL_BOND + 45 * USDC);
+        assertEq(court.balanceOf(second[0]), FEE);
         vm.prank(alice);
         escrow.withdrawBond();
-        assertEq(usdc.balanceOf(alice), before);
+        assertEq(usdc.balanceOf(alice) - before, 45 * USDC);
         assertEq(escrow.bondsHeld(), 0);
+        assertEq(usdc.balanceOf(address(escrow)), 1000 * USDC - m.fees);
+        assertEq(
+            usdc.balanceOf(address(court)),
+            court.stakesHeld() + court.totalBalances() + court.sunk()
+        );
         vm.prank(alice);
         vm.expectRevert(CampaignEscrow.NothingToClaim.selector);
         escrow.withdrawBond();
     }
 
-    /// Rules 24-26: the creator's appeal turns a FAIL into a PASS.
-    function test_appeal_overturnsFail() public {
+    /// Rule 25: an appeal court split three to two overturns too, but takes half the stake.
+    function test_appeal_overturnedBySplitCourt_slashesHalf() public {
         uint256 id = _createFunded();
-        _runCourt(_submit(id), _allFail());
+        address[3] memory first = _runCourt(_submit(id), _allPass());
         escrow.settle(id);
-        vm.prank(alice);
-        vm.expectRevert(CampaignEscrow.NoStanding.selector); // a FAIL is the creator's to contest
+        vm.prank(bob);
         escrow.appeal(id);
-        vm.prank(creator);
-        escrow.appeal(id);
-        _runCourt(_caseOf(id), _allPass());
-        escrow.settle(id);
-
-        assertEq(escrow.getCampaign(id).current, 1);
-        assertEq(escrow.getCampaign(id).creatorCredited, 600 * USDC - 6 * FEE);
-        assertEq(escrow.bondCredit(creator), APPEAL_BOND);
-    }
-
-    /// Rule 26: an appeal that changes nothing is paid for by the appellant, not the backers.
-    function test_appeal_upheld_costsTheAppellant() public {
-        uint256 id = _createFunded();
-        _runCourt(_submit(id), _allFail());
-        escrow.settle(id);
-        vm.prank(creator);
-        escrow.appeal(id);
-        address[3] memory second = _runCourt(
-            _caseOf(id), _votes(JudgeCourt.Vote.FAIL, JudgeCourt.Vote.FAIL, JudgeCourt.Vote.NONE)
+        _runPanel(
+            _caseOf(id),
+            _five(
+                JudgeCourt.Vote.FAIL,
+                JudgeCourt.Vote.FAIL,
+                JudgeCourt.Vote.FAIL,
+                JudgeCourt.Vote.PASS,
+                JudgeCourt.Vote.PASS
+            )
         );
         escrow.settle(id);
 
-        CampaignEscrow.Milestone memory m = _milestone(id);
-        assertEq(uint8(m.state), uint8(CampaignEscrow.MilestoneState.AWAITING));
-        assertEq(m.fees, 3 * FEE); // the milestone paid for the first court only
-        assertEq(escrow.getCampaign(id).judgePaid, 3 * FEE);
-        assertEq(escrow.bondCredit(creator), FEE); // two Judges revealed, two fees were due
-        assertEq(escrow.bondsHeld(), FEE);
-        assertEq(court.balanceOf(second[0]), FEE + BOND / 2);
-        assertEq(usdc.balanceOf(address(escrow)), 1000 * USDC - 3 * FEE + FEE);
+        assertEq(court.stakeOf(first[0]), STAKE - BOND / 2);
+        // 45 slashed: 22.5 to the appellant; the other 22.5 leave 7.5 of the appeal court's
+        // 30 for the milestone to pay.
+        assertEq(escrow.bondCredit(bob), APPEAL_BOND + 45 * USDC / 2);
+        assertEq(_milestone(id).fees, 3 * FEE + 15 * USDC / 2);
     }
 
-    /// Rule 27: an appeal court that is void twice leaves the first ruling in force.
-    function test_appeal_voidTwice_firstRulingStands() public {
+    /// Rule 26: an appeal that changes nothing pays its court and compensates the creator.
+    function test_appeal_upheld_costsTheAppellant() public {
         uint256 id = _createFunded();
-        _runCourt(_submit(id), _allPass());
+        address[3] memory first = _runCourt(_submit(id), _allPass());
+        escrow.settle(id);
+        vm.prank(bob);
+        escrow.appeal(id);
+        address[5] memory second = _runPanel(
+            _caseOf(id),
+            _five(
+                JudgeCourt.Vote.PASS,
+                JudgeCourt.Vote.PASS,
+                JudgeCourt.Vote.PASS,
+                JudgeCourt.Vote.FAIL,
+                JudgeCourt.Vote.NONE
+            )
+        );
+        escrow.settle(id);
+
+        CampaignEscrow.Campaign memory c = escrow.getCampaign(id);
+        assertEq(c.current, 1);
+        assertEq(c.creatorCredited, 600 * USDC - 3 * FEE); // the milestone paid its own court only
+        assertEq(c.judgePaid, 3 * FEE);
+        assertEq(escrow.bondCredit(creator), 3 * FEE);
+        assertEq(escrow.bondCredit(bob), FEE); // 8 fees, less 4 for the court and 3 for the creator
+        assertEq(escrow.bondsHeld(), 4 * FEE);
+        assertEq(court.balanceOf(second[0]), FEE + BOND / 4);
+        assertEq(court.stakeOf(first[0]), STAKE);
+        assertEq(court.lockedOf(first[0]), 0);
+        assertEq(court.lockedOf(second[0]), 0); // an appeal court's ruling is final
+        assertEq(usdc.balanceOf(address(escrow)), 1000 * USDC - 3 * FEE + 4 * FEE);
+    }
+
+    /// Rule 27: an appeal court that is void twice leaves the PASS in force.
+    function test_appeal_voidTwice_passStands() public {
+        uint256 id = _createFunded();
+        address[3] memory first = _runCourt(_submit(id), _allPass());
         escrow.settle(id);
         vm.prank(bob);
         escrow.appeal(id);
@@ -749,64 +883,72 @@ contract ProtocolTest is Base {
         assertEq(escrow.getCampaign(id).current, 1);
         assertEq(escrow.getCampaign(id).creatorCredited, 600 * USDC - 3 * FEE);
         assertEq(escrow.bondCredit(bob), APPEAL_BOND);
+        assertEq(court.lockedOf(first[0]), 0);
+        assertEq(court.stakeOf(first[0]), STAKE);
     }
 
-    /// Rules 8, 25: a re-formed appeal court excludes the Judges of every earlier court on the
-    /// same evidence, not only of the one just voided.
-    function test_appeal_redraw_excludesEveryEarlierCourt() public {
+    /// Rules 8, 24: an appeal court excludes the Judges of every earlier court on the same
+    /// evidence: the first court, its extension, and a void appeal court.
+    function test_appeal_excludesEveryEarlierCourt() public {
         uint256 id = _createFunded();
-        address[3] memory first = _runCourt(_submit(id), _allPass());
+        address[3] memory first = _runCourt(
+            _submit(id), _votes(JudgeCourt.Vote.PASS, JudgeCourt.Vote.PASS, JudgeCourt.Vote.FAIL)
+        );
+        escrow.settle(id);
+        address[5] memory more =
+            _runPanel(_caseOf(id), _two(JudgeCourt.Vote.PASS, JudgeCourt.Vote.PASS));
         escrow.settle(id);
         vm.prank(alice);
         escrow.appeal(id);
-        address[3] memory second = _runCourt(_caseOf(id), _nobody());
+        address[5] memory voided = _runPanel(_caseOf(id), _fiveOf(JudgeCourt.Vote.NONE));
         escrow.settle(id); // void: the appeal court is formed once more
 
         uint256 caseId = _caseOf(id);
         vm.roll(block.number + 1);
-        for (uint256 i = 0; i < 3; i++) {
-            vm.prank(first[i]);
-            vm.expectRevert(JudgeCourt.Conflicted.selector);
-            court.claimSeat(caseId);
-            vm.prank(second[i]);
+        for (uint256 i = 0; i < 5; i++) {
+            if (i < 3) {
+                vm.prank(first[i]);
+                vm.expectRevert(JudgeCourt.Conflicted.selector);
+                court.claimSeat(caseId);
+            }
+            if (i < 2) {
+                vm.prank(more[i]);
+                vm.expectRevert(JudgeCourt.Conflicted.selector);
+                court.claimSeat(caseId);
+            }
+            vm.prank(voided[i]);
             vm.expectRevert(JudgeCourt.Conflicted.selector);
             court.claimSeat(caseId);
         }
     }
 
-    /// Rule 23: a creator who accepts a FAIL can start the correction without waiting.
-    function test_creatorMayWaiveAppealOfFail() public {
+    /// Rules 7, 25: an overturned PASS on the corrected submission ends the campaign, and the
+    /// extension's PASS voters are slashed with the first court's.
+    function test_correction_overturnedOnAppeal_refunds() public {
         uint256 id = _createFunded();
         _runCourt(_submit(id), _allFail());
+        escrow.settle(id);
+        _runCourt(
+            _submit(id), _votes(JudgeCourt.Vote.PASS, JudgeCourt.Vote.PASS, JudgeCourt.Vote.FAIL)
+        );
+        escrow.settle(id);
+        address[5] memory more =
+            _runPanel(_caseOf(id), _two(JudgeCourt.Vote.PASS, JudgeCourt.Vote.FAIL));
         escrow.settle(id);
         vm.prank(alice);
-        vm.expectRevert(CampaignEscrow.NothingToSettle.selector);
-        escrow.settle(id);
-        vm.prank(creator);
-        escrow.settle(id);
-        assertEq(uint8(_milestone(id).state), uint8(CampaignEscrow.MilestoneState.AWAITING));
-        vm.prank(creator);
-        vm.expectRevert(CampaignEscrow.WrongState.selector); // the ruling is now final
         escrow.appeal(id);
-    }
+        _runPanel(_caseOf(id), _fiveOf(JudgeCourt.Vote.FAIL));
+        escrow.settle(id);
 
-    /// Rules 5, 24: a corrected submission gets its own first court and its own appeal.
-    function test_correction_canBeAppealedAgain() public {
-        uint256 id = _createFunded();
-        _runCourt(_submit(id), _allFail());
-        _settle(id);
-        // Every Judge of the fixture is needed again: courts on new evidence start afresh.
-        _runCourt(_submit(id), _allFail());
-        escrow.settle(id);
-        vm.prank(creator);
-        escrow.appeal(id);
-        _runCourt(_caseOf(id), _allFail());
-        escrow.settle(id);
-        assertEq(
-            uint8(escrow.getCampaign(id).endReason), uint8(CampaignEscrow.EndReason.VERDICT_FAIL)
-        );
-        assertEq(escrow.getCampaign(id).refundPool, 1000 * USDC - 6 * FEE);
-        assertEq(escrow.bondCredit(creator), 0);
+        CampaignEscrow.Campaign memory c = escrow.getCampaign(id);
+        assertEq(uint8(c.endReason), uint8(CampaignEscrow.EndReason.VERDICT_FAIL));
+        assertEq(court.stakeOf(more[0]), STAKE - BOND);
+        assertEq(court.stakeOf(more[1]), STAKE);
+        // Three PASS voters lost 90: 45 to the appellant, 30 to the appeal court, 15 back.
+        // Fees before the appeal: 3 + 3 + 2 courts' worth.
+        assertEq(c.judgePaid, 8 * FEE - 15 * USDC);
+        assertEq(c.refundPool, 1000 * USDC - c.judgePaid);
+        assertEq(usdc.balanceOf(address(escrow)), c.refundPool + escrow.bondsHeld());
     }
 
     // ------------------------------------------------------- 4.6 authority
@@ -827,7 +969,7 @@ contract ProtocolTest is Base {
         uint256 id = _createFunded();
 
         vm.expectRevert(JudgeCourt.NotEscrow.selector);
-        court.openCase(id, 0, bytes32(0), 0, 0, 0);
+        court.openCase(id, 0, bytes32(0), 0, 0, 0, 3);
 
         vm.prank(alice);
         vm.expectRevert(CampaignEscrow.NotCreator.selector);
@@ -836,7 +978,9 @@ contract ProtocolTest is Base {
         uint256 caseId = _submit(id);
         _runCourt(caseId, _allPass());
         vm.expectRevert(JudgeCourt.NotEscrow.selector); // rulings are applied only through settle
-        court.close(caseId);
+        court.close(caseId, true);
+        vm.expectRevert(JudgeCourt.NotEscrow.selector);
+        court.resolve(caseId, 10_000);
 
         vm.prank(alice); // anyone may settle
         _settle(id);

@@ -17,7 +17,8 @@ abstract contract Base is Test {
     /// Fee per Judge on the first (600 USDC) and second (400 USDC) milestone.
     uint256 internal constant FEE = 6 * USDC;
     uint256 internal constant FEE2 = 4 * USDC;
-    uint256 internal constant APPEAL_BOND = 3 * FEE;
+    /// Five fees for the appeal court plus three as compensation for the delay.
+    uint256 internal constant APPEAL_BOND = 8 * FEE;
     uint64 internal constant DAY = 1 days;
 
     MockUSDC internal usdc;
@@ -39,7 +40,7 @@ abstract contract Base is Test {
         _fundAccount(creator);
         _fundAccount(alice);
         _fundAccount(bob);
-        for (uint256 i = 0; i < 6; i++) {
+        for (uint256 i = 0; i < 12; i++) {
             address judge = makeAddr(string.concat("judge", vm.toString(i)));
             judges.push(judge);
             _fundAccount(judge);
@@ -91,9 +92,9 @@ abstract contract Base is Test {
         return escrow.getMilestones(id)[c.current].caseId;
     }
 
-    /// Every Judge of the fixture claims a seat; the three lowest tickets keep theirs. Returns
-    /// at the end of the claim period, with the court seated.
-    function _draw(uint256 caseId) internal returns (address[3] memory seated) {
+    /// Every Judge of the fixture claims a seat; the lowest tickets keep theirs. Returns at the
+    /// end of the claim period, with the court seated.
+    function _drawAll(uint256 caseId) internal returns (address[5] memory seated) {
         vm.roll(block.number + 1);
         for (uint256 i = 0; i < judges.length; i++) {
             vm.prank(judges[i]);
@@ -103,12 +104,17 @@ abstract contract Base is Test {
         seated = court.getCase(caseId).judges;
     }
 
+    function _draw(uint256 caseId) internal returns (address[3] memory seated) {
+        address[5] memory all = _drawAll(caseId);
+        seated = [all[0], all[1], all[2]];
+    }
+
     function _salt(address judge) internal pure returns (bytes32) {
         return keccak256(abi.encode("salt", judge));
     }
 
     function _commit(uint256 caseId, address judge, JudgeCourt.Vote vote) internal {
-        bytes32 commitment = court.hashVote(caseId, judge, vote, _salt(judge));
+        bytes32 commitment = court.hashVote(caseId, judge, vote, _salt(judge), keccak256("reason"));
         vm.prank(judge);
         court.commit(caseId, commitment);
     }
@@ -118,26 +124,64 @@ abstract contract Base is Test {
         court.reveal(caseId, vote, _salt(judge), "reason");
     }
 
-    /// Seats a court and plays it out. A seat given Vote.NONE neither commits nor reveals.
-    /// Leaves the case ready to close.
-    function _runCourt(uint256 caseId, JudgeCourt.Vote[3] memory votes)
+    /// Seats a court of any size and plays it out. A seat given Vote.NONE neither commits nor
+    /// reveals. Leaves the case ready to close.
+    function _runPanel(uint256 caseId, JudgeCourt.Vote[5] memory votes)
         internal
-        returns (address[3] memory seated)
+        returns (address[5] memory seated)
     {
-        seated = _draw(caseId);
+        seated = _drawAll(caseId);
+        JudgeCourt.Case memory c = court.getCase(caseId);
         uint256 voters;
-        for (uint256 i = 0; i < 3; i++) {
+        for (uint256 i = 0; i < c.size; i++) {
             if (votes[i] != JudgeCourt.Vote.NONE) {
                 _commit(caseId, seated[i], votes[i]);
                 voters++;
             }
         }
-        JudgeCourt.Case memory c = court.getCase(caseId);
-        if (voters < 3) vm.warp(c.commitDeadline);
-        for (uint256 i = 0; i < 3; i++) {
+        if (voters < c.size) vm.warp(c.commitDeadline);
+        for (uint256 i = 0; i < c.size; i++) {
             if (votes[i] != JudgeCourt.Vote.NONE) _reveal(caseId, seated[i], votes[i]);
         }
-        if (voters < 3) vm.warp(c.revealDeadline);
+        if (voters < c.size) vm.warp(c.revealDeadline);
+    }
+
+    /// A first court of three.
+    function _runCourt(uint256 caseId, JudgeCourt.Vote[3] memory votes)
+        internal
+        returns (address[3] memory seated)
+    {
+        address[5] memory all = _runPanel(
+            caseId, _five(votes[0], votes[1], votes[2], JudgeCourt.Vote.NONE, JudgeCourt.Vote.NONE)
+        );
+        seated = [all[0], all[1], all[2]];
+    }
+
+    function _five(
+        JudgeCourt.Vote a,
+        JudgeCourt.Vote b,
+        JudgeCourt.Vote c,
+        JudgeCourt.Vote d,
+        JudgeCourt.Vote e
+    ) internal pure returns (JudgeCourt.Vote[5] memory v) {
+        v[0] = a;
+        v[1] = b;
+        v[2] = c;
+        v[3] = d;
+        v[4] = e;
+    }
+
+    /// Votes for the two Judges of an extension.
+    function _two(JudgeCourt.Vote a, JudgeCourt.Vote b)
+        internal
+        pure
+        returns (JudgeCourt.Vote[5] memory)
+    {
+        return _five(a, b, JudgeCourt.Vote.NONE, JudgeCourt.Vote.NONE, JudgeCourt.Vote.NONE);
+    }
+
+    function _fiveOf(JudgeCourt.Vote v) internal pure returns (JudgeCourt.Vote[5] memory) {
+        return _five(v, v, v, v, v);
     }
 
     function _votes(JudgeCourt.Vote a, JudgeCourt.Vote b, JudgeCourt.Vote c)

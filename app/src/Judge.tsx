@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import type { Ctx } from './App'
 import { CaseBox, Criteria, EvidenceView } from './Campaign'
+import { keccak256, toBytes } from 'viem'
 import { SYMBOL, abis, addresses, ensureAllowance, publicClient, send, voteSalt } from './chain'
 import { CaseState, Vote, parseUsdc, timeLeft, usdc, type Case } from './data'
 
@@ -30,7 +31,10 @@ export function JudgePanel({ ctx }: { ctx: Ctx }) {
           </div>
           <div>
             <b>{usdc(snap.me.stake)}</b>
-            <span>{SYMBOL} tiền cọc của bạn</span>
+            <span>
+              {SYMBOL} tiền cọc của bạn
+              {snap.me.locked > 0n && ` (${usdc(snap.me.locked)} đang bị giữ chờ hạn kháng cáo)`}
+            </span>
           </div>
           <div>
             <b>{usdc(snap.me.courtBalance)}</b>
@@ -55,7 +59,7 @@ export function JudgePanel({ ctx }: { ctx: Ctx }) {
             Nạp cọc
           </button>
           <button
-            disabled={busy || value === 0n || value > snap.me.stake || held !== undefined}
+            disabled={busy || value === 0n || value > snap.me.stake - snap.me.locked || held !== undefined}
             onClick={() =>
               run(async () => {
                 await send(me, { to: 'court', fn: 'unstake', args: [value] })
@@ -114,33 +118,51 @@ function Seat({ ctx, c }: { ctx: Ctx; c: Case }) {
   const mySeat = c.judges.indexOf(me)
   const committed = BigInt(c.commitments[mySeat]) !== 0n
   const revealed = c.votes[mySeat] !== Vote.NONE
-  const revealOpen = c.commits === 3 || snap.now >= c.commitDeadline
-  const [reason, setReason] = useState('')
-  const hashVote = (vote: number, salt: `0x${string}`) =>
+  const revealOpen = c.commits === c.size || snap.now >= c.commitDeadline
+  // The reasons are fixed at commit: their hash is part of the commitment. They are kept in
+  // this browser so the reveal can send the very same text.
+  const reasonKey = `ft-reason-${addresses.court}-${c.id}-${me}`
+  const [reason, setReason] = useState(() => {
+    try {
+      return localStorage.getItem(reasonKey) ?? ''
+    } catch {
+      return ''
+    }
+  })
+  const hashVote = (vote: number, salt: `0x${string}`, text: string) =>
     publicClient.readContract({
       address: addresses.court,
       abi: abis.court,
       functionName: 'hashVote',
-      args: [c.id, me, vote, salt],
+      args: [c.id, me, vote, salt, keccak256(toBytes(text))],
     })
 
   const commit = (vote: number) =>
     run(async () => {
+      const text = reason.trim()
       const salt = await voteSalt(c.id, me)
-      await send(me, { to: 'court', fn: 'commit', args: [c.id, await hashVote(vote, salt)] })
-    }, 'Đã commit. Phiếu của bạn được giữ kín cho tới lúc reveal.')
+      try {
+        localStorage.setItem(reasonKey, text)
+      } catch {
+        // Without storage the Judge must type the same text again at reveal.
+      }
+      await send(me, { to: 'court', fn: 'commit', args: [c.id, await hashVote(vote, salt, text)] })
+    }, 'Đã commit. Phiếu và lý do của bạn được giữ kín cho tới lúc reveal.')
 
   // The vote is not stored anywhere: it is whichever choice reproduces the commitment.
   const reveal = () =>
     run(async () => {
+      const text = reason.trim()
       const salt = await voteSalt(c.id, me)
       for (const vote of [Vote.PASS, Vote.FAIL]) {
-        if ((await hashVote(vote, salt)) === c.commitments[mySeat]) {
-          await send(me, { to: 'court', fn: 'reveal', args: [c.id, vote, salt, reason.trim()] })
+        if ((await hashVote(vote, salt, text)) === c.commitments[mySeat]) {
+          await send(me, { to: 'court', fn: 'reveal', args: [c.id, vote, salt, text] })
           return
         }
       }
-      throw new Error('Chữ ký của ví này không tái tạo được phiếu đã commit. Hãy dùng đúng ví đã commit.')
+      throw new Error(
+        'Lý do này hoặc ví này không khớp với phiếu đã commit. Hãy dùng đúng ví và đúng nguyên văn lý do đã ghi lúc commit.',
+      )
     }, 'Đã reveal.')
 
   return (
@@ -149,7 +171,8 @@ function Seat({ ctx, c }: { ctx: Ctx; c: Case }) {
       <p>
         <a href={`#c/${campaign.id}`}>{campaign.terms.title}</a> · milestone {index + 1}
         {info && `: ${info.title}`}
-        {c.isAppeal && ' · tòa kháng cáo'} · phí {usdc(c.fee)} {SYMBOL} nếu tòa ra được phán quyết
+        {c.kind === 'appeal' && ' · tòa kháng cáo'}
+        {c.kind === 'extension' && ' · tòa mở rộng'} · phí {usdc(c.fee)} {SYMBOL} nếu tòa ra được phán quyết
       </p>
       <p>Mở từng đường dẫn trong bằng chứng và đối chiếu với từng tiêu chí. PASS khi mọi tiêu chí đều đạt.</p>
       <Criteria items={info?.criteria ?? []} />
@@ -162,30 +185,41 @@ function Seat({ ctx, c }: { ctx: Ctx; c: Case }) {
       <CaseBox ctx={ctx} c={c} />
 
       {!committed && snap.now < c.commitDeadline && (
-        <div className="row">
-          <button className="primary" disabled={busy} onClick={() => commit(Vote.PASS)}>
-            Commit PASS
-          </button>
-          <button className="danger" disabled={busy} onClick={() => commit(Vote.FAIL)}>
-            Commit FAIL
-          </button>
-          <span className="muted">Hạn commit: {timeLeft(snap.now, c.commitDeadline)}</span>
-        </div>
-      )}
-      {!committed && snap.now >= c.commitDeadline && <p className="muted">Bạn đã bỏ lỡ hạn commit.</p>}
-      {committed && !revealed && !revealOpen && (
-        <p className="muted">Bạn đã commit. Reveal mở khi cả ba Judge đã commit hoặc khi hết hạn commit.</p>
-      )}
-      {committed && !revealed && revealOpen && snap.now < c.revealDeadline && (
         <>
           <label>
-            Lý do cho phiếu của bạn (công khai, ghi theo từng tiêu chí)
+            Lý do cho phiếu của bạn (ghi theo từng tiêu chí; giữ kín tới lúc reveal, rồi công khai)
             <textarea
               rows={3}
               value={reason}
               onChange={(e) => setReason(e.target.value)}
               placeholder="Ví dụ: Tiêu chí 1 đạt (tag v1.0.0 có trên repo). Tiêu chí 2 không đạt: CI của tag báo đỏ."
             />
+          </label>
+          <div className="row">
+            <button className="primary" disabled={busy || !reason.trim()} onClick={() => commit(Vote.PASS)}>
+              Commit PASS
+            </button>
+            <button className="danger" disabled={busy || !reason.trim()} onClick={() => commit(Vote.FAIL)}>
+              Commit FAIL
+            </button>
+            <span className="muted">Hạn commit: {timeLeft(snap.now, c.commitDeadline)}</span>
+          </div>
+          <p className="muted">
+            Lý do được khóa cùng phiếu ngay lúc commit, nên không ai chép được lý do của người khác.
+            {c.kind !== 'appeal' &&
+              ' Nếu bạn bỏ phiếu PASS và tòa kháng cáo lật lại phán quyết, bạn mất tiền cọc của vụ này.'}
+          </p>
+        </>
+      )}
+      {!committed && snap.now >= c.commitDeadline && <p className="muted">Bạn đã bỏ lỡ hạn commit.</p>}
+      {committed && !revealed && !revealOpen && (
+        <p className="muted">Bạn đã commit. Reveal mở khi mọi Judge của tòa đã commit hoặc khi hết hạn commit.</p>
+      )}
+      {committed && !revealed && revealOpen && snap.now < c.revealDeadline && (
+        <>
+          <label>
+            Lý do đã ghi lúc commit (phải đúng nguyên văn)
+            <textarea rows={3} value={reason} onChange={(e) => setReason(e.target.value)} />
           </label>
           <div className="row">
             <button className="primary" disabled={busy || !reason.trim()} onClick={reveal}>
