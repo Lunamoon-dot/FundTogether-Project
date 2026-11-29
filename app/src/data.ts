@@ -83,7 +83,10 @@ export type Case = {
   /** Public reasons given at reveal, by seat; empty until that seat reveals. */
   reasons: string[]
   /** Seats this court needs: 3 for a first court, 2 for its extension, 5 for an appeal court. */
+  /** Votes the court counts. Up to two more Judges sit as reserves, after these in `judges`. */
   size: number
+  /** Bit i set: the vote of seat i was counted in the ruling. */
+  counted: number
   kind: 'first' | 'extension' | 'appeal'
   /** PASS voters' stake is still locked: the ruling can be appealed, or is under appeal. */
   held: boolean
@@ -229,7 +232,7 @@ export async function loadSnapshot(me: Address): Promise<Snapshot> {
   const cases = await Promise.all(
     range(caseCount).map(async (id): Promise<Case> => {
       const raw = await read(court, 'getCase', [id])
-      const seated = raw.seats === raw.size && block.timestamp >= raw.drawDeadline
+      const seated = raw.seats >= raw.size && block.timestamp >= raw.drawDeadline
       const state = raw.state === 2 ? CaseState.CLOSED : seated ? CaseState.SEATED : CaseState.DRAWING
       const claimable = raw.state === 1 && block.timestamp < raw.drawDeadline && raw.seed !== ZERO_SEED
       const myTicket = claimable ? ((await read(court, 'ticketOf', [id, me])) as bigint) : null
@@ -345,7 +348,10 @@ export function canSettle(campaign: Campaign, cases: Case[], now: bigint): boole
   const current = cases.find((c) => c.id === milestone.caseId)
   if (!current) return false
   if (current.state === CaseState.DRAWING) return now >= current.drawDeadline // seats left empty: void
-  return current.state === CaseState.SEATED && (current.reveals === current.size || now >= current.revealDeadline)
+  if (current.state !== CaseState.SEATED) return false
+  if (now >= current.revealDeadline) return true
+  // Early: everyone who committed has revealed, and nobody else can still commit.
+  return current.reveals === current.commits && (current.commits === current.seats || now >= current.commitDeadline)
 }
 
 /** Stake each Judge must hold to sit on a case about this much money. */
@@ -353,6 +359,9 @@ export function requiredStake(snap: Snapshot, value: bigint): bigint {
   const byValue = (value * snap.stakeRateBps + 9999n) / 10000n
   return byValue > snap.stakeFloor ? byValue : snap.stakeFloor
 }
+
+/** Reserve Judges seated after the court's own seats. */
+export const RESERVES = 2
 
 /** Why this account cannot claim a seat on the case right now, or null when it can. */
 export function claimBlocker(snap: Snapshot, c: Case, campaign: Campaign | undefined): string | null {
@@ -370,11 +379,14 @@ export function claimBlocker(snap: Snapshot, c: Case, campaign: Campaign | undef
   for (let id = c.excludedCaseId; id !== 0n; ) {
     const previous = snap.cases.find((x) => x.id === id)
     if (!previous) break
-    if (previous.judges.slice(0, previous.seats).includes(me.address)) return 'Bạn đã ngồi một tòa trước của vụ này.'
+    const seat = previous.judges.slice(0, previous.seats).indexOf(me.address)
+    if (seat >= 0 && (seat < previous.size || BigInt(previous.commitments[seat]) !== 0n)) {
+      return 'Bạn đã ngồi một tòa trước của vụ này.'
+    }
     id = previous.excludedCaseId
   }
-  const held = c.tickets.slice(0, c.size)
-  if (c.myTicket !== null && c.seats === c.size && c.myTicket >= held.reduce((a, b) => (a > b ? a : b))) {
+  // Seats are kept in ticket order, so the last one holds the worst ticket.
+  if (c.myTicket !== null && c.seats === c.size + RESERVES && c.myTicket >= c.tickets[c.seats - 1]) {
     return 'Vé của bạn không tốt hơn các vé đang giữ ghế.'
   }
   return null

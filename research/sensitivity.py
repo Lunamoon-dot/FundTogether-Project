@@ -34,6 +34,14 @@ CLAIMS = {
         lambda p, q, a: refused(p, q, "v1.3") > refused(p, q, "v1.1"),
     "v1.3 refuses less than 10% of good work":
         lambda p, q, a: refused(p, q, "v1.3") < 0.10,
+    "v1.5 (reserves) refuses less good work than v1.3":
+        lambda p, q, a: refused(p, q, "v1.5") < refused(p, q, "v1.3"),
+    "v1.5 refuses less than 11% of good work":
+        lambda p, q, a: refused(p, q, "v1.5") < 0.11,
+    "v1.5 still pays less bad work than v1.1 when nobody appeals":
+        lambda p, q, a: bad(p, q, a, "v1.5", 0) < bad(p, q, a, "v1.1", 0),
+    "v1.5 pays more bad work than v1.3 when nobody appeals (the price of reserves)":
+        lambda p, q, a: bad(p, q, a, "v1.5", 0) > bad(p, q, a, "v1.3", 0),
     "staged funding never pays more for bad work (d = 0.5, 4 milestones)":
         lambda p, q, a: funding.bad_money_paid(4, bad(p, q, a, "v1.3", 0), 0.5, "staged")
         <= funding.bad_money_paid(4, bad(p, q, a, "v1.3", 0), 0.5, "whole"),
@@ -75,11 +83,11 @@ if __name__ == "__main__":
         else:
             print(f"FAILS at {len(failed):3d}/{points}  {name}")
             print(f"                   first: {failed[0]}, last: {failed[-1]}")
-    print("\nBad work paid, nobody appeals, no attacker (v1.1 / v1.2 / v1.3):")
+    print("\nBad work paid, nobody appeals, no attacker (v1.1 / v1.2 / v1.3 / v1.5):")
     for p in (0.67, 0.78, 0.89):
         for q in (0.058, 0.31):
-            row = " / ".join(f"{bad(p, q, 0, r, 0):5.1%}" for r in ("v1.1", "v1.2", "v1.3"))
-            print(f"  p = {p}, q = {q}:  {row}    good work refused by v1.3: {refused(p, q, 'v1.3'):.1%}")
+            row = " / ".join(f"{bad(p, q, 0, r, 0):5.1%}" for r in ("v1.1", "v1.2", "v1.3", "v1.5"))
+            print(f"  p = {p}, q = {q}:  {row}    good work refused, v1.3 / v1.5: {refused(p, q, 'v1.3'):.1%} / {refused(p, q, 'v1.5'):.1%}")
     print("\nShare of later rounds that must fill for staged funding to give a good creator")
     print("90% of the milestones paid under whole funding (p = 0.8, q = 0.1):")
     beta = refused(0.8, 0.1, "v1.3")

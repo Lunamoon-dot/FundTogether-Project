@@ -153,7 +153,7 @@ contract Handler is Test {
     function commit(uint256 caseSeed, uint256 seat, bool pass) external {
         uint256 caseId = _caseIn(caseSeed, true);
         if (caseId == 0) return;
-        address judge = court.getCase(caseId).judges[seat % 5];
+        address judge = court.getCase(caseId).judges[seat % 7];
         JudgeCourt.Vote vote = pass ? JudgeCourt.Vote.PASS : JudgeCourt.Vote.FAIL;
         bytes32 commitment = court.hashVote(caseId, judge, vote, bytes32(caseId), keccak256("r"));
         vm.prank(judge);
@@ -203,7 +203,7 @@ contract Handler is Test {
     function _playCourt(uint256 caseId, uint256 votes) internal {
         JudgeCourt.Case memory c = court.getCase(caseId);
         if (block.timestamp < c.commitDeadline) {
-            for (uint256 seat = 0; seat < c.size; seat++) {
+            for (uint256 seat = 0; seat < c.seats; seat++) {
                 uint256 choice = (votes >> (2 * seat)) % 4; // 0 stays away; 1, 2 PASS; 3 FAIL
                 address judge = c.judges[seat];
                 if (choice == 0 || c.commitments[seat] != bytes32(0)) continue;
@@ -218,10 +218,11 @@ contract Handler is Test {
         }
         c = court.getCase(caseId);
         if (block.timestamp < c.revealDeadline) {
-            for (uint256 seat = 0; seat < c.size; seat++) {
+            for (uint256 seat = 0; seat < c.seats; seat++) {
                 if (c.commitments[seat] == bytes32(0) || c.votes[seat] != JudgeCourt.Vote.NONE) {
                     continue;
                 }
+                if ((votes >> (20 + seat)) % 8 == 0) continue; // commits, then withholds
                 vm.prank(c.judges[seat]);
                 court.reveal(caseId, _committed[caseId][c.judges[seat]], bytes32(caseId), "r");
             }
@@ -232,7 +233,7 @@ contract Handler is Test {
     function reveal(uint256 caseSeed, uint256 seat) external {
         uint256 caseId = _caseIn(caseSeed, true);
         if (caseId == 0) return;
-        address judge = court.getCase(caseId).judges[seat % 5];
+        address judge = court.getCase(caseId).judges[seat % 7];
         vm.prank(judge);
         court.reveal(caseId, _committed[caseId][judge], bytes32(caseId), "r");
     }

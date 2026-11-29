@@ -41,6 +41,21 @@ class AppealModel(unittest.TestCase):
             self.assertGreater(m.paid(False, p, 0.1, 0, "v1.2", 0), m.paid(False, p, 0.1, 0, "v1.1", 0))
             self.assertLess(m.paid(False, p, 0.1, 0, "v1.3", 0), m.paid(False, p, 0.1, 0, "v1.1", 0))
 
+    def test_reserves_change_nothing_when_nobody_is_absent(self):
+        for good in (True, False):
+            self.assertAlmostEqual(m.paid(good, 0.8, 0.0, 0.1, "v1.5", 0.5), m.paid(good, 0.8, 0.0, 0.1, "v1.3", 0.5))
+
+    def test_court_without_reserves_matches_direct_count(self):
+        s = m.seat(True, 0.8, 0.2, 0.0)
+        once_pass = sum(pr for (x, y), pr in m.tally(3, s).items() if x >= 2)
+        void = sum(pr for (x, y), pr in m.tally(3, s).items() if x < 2 and y < 2)
+        got = m.court(3, s)
+        self.assertAlmostEqual(got["unanimous"] + got["split"], once_pass * (1 + void))
+
+    def test_reserves_cut_void_courts(self):
+        s = m.seat(True, 0.8, 0.3, 0.0)
+        self.assertLess(m.court(3, s, 2)[m.V], m.court(3, s)[m.V] / 10)
+
 
 if __name__ == "__main__":
     unittest.main()

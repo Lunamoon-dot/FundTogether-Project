@@ -1,4 +1,4 @@
-# FundTogether — SPEC v1.4
+# FundTogether — SPEC v1.5
 
 Tài liệu chuẩn duy nhất. Mã lệch với tài liệu này là lỗi của một trong hai và phải sửa ngay.
 Mọi thay đổi luật là một phiên bản mới (v1.1, …) và có một dòng trong `DECISIONS.md`.
@@ -46,7 +46,8 @@ giao dịch: hợp đồng phát chuỗi đó trong event và chỉ lưu `keccak
 | `revealWindow` | Thời gian reveal sau hạn commit | 1 ngày |
 
 Hằng số: tối đa 8 milestone; chuỗi JSON tối đa 8.192 byte; lý do của Judge tối đa 2.048 byte;
-tòa đầu 3 ghế, tòa mở rộng 2 ghế, tòa kháng cáo 5 ghế; tiền cược kháng cáo `8 f_i`.
+tòa đầu 3 ghế, tòa mở rộng 2 ghế, tòa kháng cáo 5 ghế, mỗi tòa thêm tối đa 2 ghế dự bị;
+tiền cược kháng cáo `8 f_i`.
 
 ## 4. Luật
 
@@ -104,16 +105,26 @@ từng milestone** (`roundWindow > 0`); khi đó:
       chưa ai biết giá trị này. Từ block kế tiếp, ai cũng gọi được `fixSeed` để ghi lại nó.
     - Vé của một ví là `keccak256(hạt giống, địa chỉ ví)`; càng nhỏ càng tốt. Vé không phụ
       thuộc vào bất cứ thứ gì người tham gia thay đổi được sau khi vụ xét mở.
-    - Trong `drawWindow`, Judge đủ điều kiện tự gọi `claimSeat`. Khi đã đủ ghế, vé nhỏ hơn
-      thay thế vé lớn nhất đang giữ ghế. Hết hạn, các vé nhỏ nhất đã nhận ghế là tòa.
-    - Không được nhận ghế: creator, mọi backer của campaign đó, Judge của mọi tòa trước trên
-      cùng bản nộp, ví không đủ cọc chưa bị giữ theo 9a và 9b, ví đang giữ ghế khác.
-    - Hết hạn mà chưa đủ ghế, hoặc hạt giống không được ghi lại kịp khi chain còn nhớ hash
-      của block: tòa vô hiệu, không ai bị phạt.
+    - Trong `drawWindow`, Judge đủ điều kiện tự gọi `claimSeat`. Tòa `n` ghế nhận tối đa
+      `n + 2` Judge. Khi đã đủ, vé nhỏ hơn thay thế vé lớn nhất đang giữ ghế. Hết hạn, `n` vé
+      nhỏ nhất là ghế chính của tòa, hai vé kế tiếp là ghế dự bị (luật 10b).
+    - Không được nhận ghế: creator, mọi backer của campaign đó, Judge đã tham gia một tòa
+      trước trên cùng bản nộp (ghế chính, hoặc ghế dự bị đã commit), ví không đủ cọc chưa bị
+      giữ theo 9a và 9b, ví đang giữ ghế khác.
+    - Hết hạn mà chưa đủ `n` ghế chính, hoặc hạt giống không được ghi lại kịp khi chain còn
+      nhớ hash của block: tòa vô hiệu, không ai bị phạt.
+    - **10b. Ghế dự bị.** Ghế dự bị cũng khóa cọc, commit và reveal như ghế chính. Khi chốt,
+      tòa đếm `n` phiếu đã reveal đầu tiên theo thứ tự vé: phiếu của ghế dự bị được tính thay
+      cho ghế chính không bỏ phiếu. Ghế dự bị không buộc phải commit; nhưng đã commit mà không
+      reveal thì bị phạt như ghế chính (nếu không, nó có thể chờ xem phiếu người khác rồi mới
+      quyết định reveal). Phiếu dự bị không được tính thì không nhận phí, không bị phạt, không
+      bị giữ cọc.
 11. Commit: `keccak256(abi.encode(chainId, địa chỉ JudgeCourt, caseId, judge, vote, salt,
     keccak256(lý do)))`. `caseId` gắn duy nhất với campaign, milestone và hash bằng chứng.
-12. Reveal mở khi mọi ghế đã commit hoặc khi hết hạn commit, và đóng khi hết `revealWindow`.
-13. Chốt vụ xét khi mọi ghế đã reveal hoặc khi hết hạn reveal. Tòa `n` ghế cần
+12. Reveal mở khi mọi ghế (kể cả dự bị) đã commit hoặc khi hết hạn commit, và đóng khi hết
+    `revealWindow`.
+13. Chốt vụ xét khi mọi ghế đã commit đều đã reveal (và không ai còn commit được nữa), hoặc
+    khi hết hạn reveal. Tòa `n` ghế cần
     `⌈n / 2⌉` phiếu reveal giống nhau để có phán quyết (2 trên 3, 1 trên 2, 3 trên 5), xét PASS
     trước. Ngược lại: tòa vô hiệu.
     - **13a. Lý do công khai, khóa từ lúc commit.** Mỗi lần reveal phải kèm một chuỗi lý do
@@ -128,13 +139,13 @@ từng milestone** (`roundWindow > 0`); khi đó:
 
 ### 4.4 Tiền của Judge
 
-14. Tòa có phán quyết: mỗi Judge đã reveal nhận `f_i`, bất kể phiếu của họ là PASS hay FAIL và
+14. Tòa có phán quyết: mỗi Judge có phiếu được tính nhận `f_i`, bất kể phiếu của họ là PASS hay FAIL và
     bất kể thuộc đa số hay thiểu số. Tòa vô hiệu: không ai nhận phí.
-15. Judge đã có ghế trong tòa mà không reveal (kể cả không commit) mất phần cọc của vụ đó
-    (theo 9a), trong mọi trường hợp. Số
-    tiền đó chia đều cho các Judge đã reveal của cùng tòa; phần lẻ, hoặc toàn bộ nếu không ai
+15. Ghế chính không reveal (kể cả không commit), và ghế dự bị đã commit mà không reveal, mất
+    phần cọc của vụ đó (theo 9a), trong mọi trường hợp. Số
+    tiền đó chia đều cho các Judge có phiếu được tính của cùng tòa; phần lẻ, hoặc toàn bộ nếu không ai
     reveal, bị khóa vĩnh viễn trong `JudgeCourt`.
-16. Judge đã reveal được tự do nhận ghế khác. Riêng Judge đã bỏ phiếu PASS trong một phán
+16. Judge đã reveal được tự do nhận ghế khác. Riêng Judge có phiếu PASS được tính trong một phán
     quyết PASS của tòa đầu hoặc tòa mở rộng: phần cọc của vụ đó bị giữ (không rút được, không
     dùng cho ghế khác) cho tới khi phán quyết thành chung cuộc. Judge bỏ phiếu FAIL, và Judge
     của tòa kháng cáo, không bị giữ gì.
@@ -263,6 +274,14 @@ bị khóa và phần tiền đặt dưới sai số của tòa khi creator bỏ
 thể không được làm hết vì một vòng sau không đủ, và nó chỉ giảm tiền trả cho việc tồi khi backer
 thật sự xem kết quả milestone trước. Tỉ lệ vòng sau đủ vốn và tỉ lệ backer nhận ra việc tồi là
 giả định, chưa có số đo.
+
+Ghế dự bị (mô hình `research/appeal_model.py`, bản "v1.5"; `research/sensitivity.py`): khi 31%
+Judge vắng mặt và Judge đúng 78%, tỉ lệ việc tốt bị từ chối giảm từ 19,8% xuống 2,9%. Cái giá:
+tòa ít khi vô hiệu hơn nên việc tồi cũng dễ qua hơn một chút (5,4% lên 9,8% ở cùng điểm đó), và
+kẻ tấn công không bao giờ vắng nên hưởng lợi nhiều nhất: với 20–30% số vé và 31% Judge vắng,
+tỉ lệ việc tồi được trả cao hơn cả bản v1.1 ở 9 trên 288 điểm đã quét. Ghế dự bị không được
+trả công khi không cần đến, nên động lực tham gia của họ yếu; mô hình giả định họ tham gia như
+mọi Judge khác.
 
 Không sửa được trong phạm vi "pool mở, dựa trên tiền cọc, không admin":
 

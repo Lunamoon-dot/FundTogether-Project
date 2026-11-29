@@ -18,7 +18,9 @@ interface IConflictSource {
 ///         Choosing a court: a case fixes who is eligible and how much stake it needs at the
 ///         moment it opens. Its seed is the hash of the block that opened it, which nobody
 ///         knows while that block is being built. Every eligible Judge then holds one ticket,
-///         keccak(seed, judge); the lowest tickets claimed before the deadline sit.
+///         keccak(seed, judge); the lowest tickets claimed before the deadline sit. Up to two
+///         more Judges sit as reserves: their votes count, in ticket order, in place of
+///         seats that gave no vote.
 ///         A ticket depends on nothing a participant can change afterwards, so the result
 ///         cannot be steered by timing a call or by joining, leaving or adding stake.
 contract JudgeCourt is ReentrancyGuard {
@@ -56,19 +58,21 @@ contract JudgeCourt is ReentrancyGuard {
         uint64 drawDeadline; // seats can be claimed before this
         uint64 commitDeadline;
         uint64 revealDeadline;
-        uint8 size; // seats this court needs: 2, 3 or 5
-        uint8 seats;
+        uint8 size; // votes this court counts: 2, 3 or 5
+        uint8 seats; // Judges seated, reserves included; kept in ticket order
+        uint8 counted; // bit i set: the vote of seat i was counted in the ruling
         uint8 commits;
         uint8 reveals;
         bool held; // PASS voters' stake stays locked until the escrow resolves the case
-        address[5] judges;
-        uint256[5] tickets;
-        bytes32[5] commitments;
-        Vote[5] votes;
-        uint64[5] revealBlocks; // where each seat's reasons were logged
+        address[7] judges;
+        uint256[7] tickets;
+        bytes32[7] commitments;
+        Vote[7] votes;
+        uint64[7] revealBlocks; // where each seat's reasons were logged
     }
 
-    uint256 public constant MAX_SEATS = 5;
+    uint256 public constant MAX_SEATS = 7;
+    uint256 public constant RESERVES = 2;
     uint256 public constant MAX_REASON_BYTES = 2048;
     /// EIP-2935 block-hash history. Where it exists a seed can be fixed for about 8,000 blocks
     /// after the case opened; elsewhere only for the 256 blocks the EVM itself remembers.
@@ -266,8 +270,9 @@ contract JudgeCourt is ReentrancyGuard {
         _fixSeed(caseId, c);
     }
 
-    /// @notice Takes a seat with the caller's ticket. While the court is full, a lower ticket
-    ///         displaces the highest one. The stake is locked for as long as the seat is held.
+    /// @notice Takes a seat with the caller's ticket. The `size` lowest tickets are the court;
+    ///         the next two are reserves. While all are taken, a lower ticket displaces the
+    ///         highest one. The stake is locked for as long as the seat is held.
     function claimSeat(uint256 caseId) external {
         Case storage c = _cases[caseId];
         if (c.state != CaseState.OPEN) revert WrongCaseState();
@@ -280,21 +285,25 @@ contract JudgeCourt is ReentrancyGuard {
         // Every earlier court on the same evidence: void courts, the first court, its
         // extension.
         for (uint256 id = c.excludedCaseId; id != 0; id = _cases[id].excludedCaseId) {
-            if (_seatOf(_cases[id], msg.sender) < MAX_SEATS) revert Conflicted();
+            if (_tookPart(_cases[id], msg.sender)) revert Conflicted();
         }
         if (IConflictSource(escrow).isConflicted(c.campaignId, msg.sender)) revert Conflicted();
 
         uint256 ticket = ticketOf(caseId, msg.sender);
-        uint256 seat;
-        if (c.seats < c.size) {
-            seat = c.seats++;
-        } else {
-            for (uint256 i = 1; i < c.size; i++) {
-                if (c.tickets[i] > c.tickets[seat]) seat = i;
-            }
+        uint256 seat = c.seats;
+        if (seat == uint256(c.size) + RESERVES) {
+            seat--;
             if (ticket >= c.tickets[seat]) revert TicketTooHigh();
             seatedCase[c.judges[seat]] = 0;
             emit SeatLost(caseId, c.judges[seat]);
+        } else {
+            c.seats = uint8(seat + 1);
+        }
+        // Seats stay in ticket order: the first `size` are the court, the rest reserves.
+        while (seat > 0 && c.tickets[seat - 1] > ticket) {
+            c.judges[seat] = c.judges[seat - 1];
+            c.tickets[seat] = c.tickets[seat - 1];
+            seat--;
         }
         c.judges[seat] = msg.sender;
         c.tickets[seat] = ticket;
@@ -322,7 +331,7 @@ contract JudgeCourt is ReentrancyGuard {
         if (!isSeated(caseId)) revert CourtNotSeated();
         uint256 seat = _seatOf(c, msg.sender);
         if (seat == MAX_SEATS) revert NotSeated();
-        if (c.commits < c.size && block.timestamp < c.commitDeadline) revert RevealNotOpen();
+        if (c.commits < c.seats && block.timestamp < c.commitDeadline) revert RevealNotOpen();
         if (block.timestamp >= c.revealDeadline) revert RevealClosed();
         if (c.commitments[seat] == bytes32(0)) revert NothingCommitted();
         if (c.votes[seat] != Vote.NONE) revert AlreadyRevealed();
@@ -364,13 +373,19 @@ contract JudgeCourt is ReentrancyGuard {
                 seatedCase[c.judges[i]] = 0;
             }
         } else {
+            // The first `size` votes in ticket order count: a reserve's vote takes the place
+            // of a seat that gave none.
             uint256 fail;
-            for (uint256 i = 0; i < c.size; i++) {
+            uint256 mask;
+            for (uint256 i = 0; i < c.seats && pass + fail < c.size; i++) {
+                if (c.votes[i] == Vote.NONE) continue;
+                mask |= 1 << i;
                 if (c.votes[i] == Vote.PASS) pass++;
-                else if (c.votes[i] == Vote.FAIL) fail++;
+                else fail++;
             }
             uint256 quorum = (uint256(c.size) + 1) / 2;
             outcome = pass >= quorum ? Outcome.PASS : fail >= quorum ? Outcome.FAIL : Outcome.VOID;
+            c.counted = uint8(mask);
             c.held = hold && outcome == Outcome.PASS;
             feePaid = _settleSeats(caseId, c, pass + fail, outcome == Outcome.VOID ? 0 : c.fee);
         }
@@ -381,14 +396,20 @@ contract JudgeCourt is ReentrancyGuard {
         emit CaseClosed(caseId, outcome, feePaid);
     }
 
-    /// Pays each Judge who revealed `fee` plus an equal share of the stake forfeited by those
-    /// who did not, and locks the stake behind PASS votes when the case is held.
+    /// Pays each Judge whose vote counted `fee` plus an equal share of the forfeited stake, and
+    /// locks the stake behind counted PASS votes when the case is held. A seat of the court
+    /// that did not reveal forfeits its stake; so does a reserve that committed and did not
+    /// reveal, since it could otherwise wait to see the other votes. A reserve that never
+    /// committed owed nothing, and one whose vote was not needed is neither paid nor penalised.
     function _settleSeats(uint256 caseId, Case storage c, uint256 present, uint256 fee)
         private
         returns (uint256 feePaid)
     {
         uint256 required = c.requiredStake;
-        uint256 forfeited = (c.size - present) * required;
+        uint256 forfeited;
+        for (uint256 i = 0; i < c.seats; i++) {
+            if (_defaulted(c, i)) forfeited += required;
+        }
         uint256 gain = (present == 0 ? 0 : forfeited / present) + fee;
         feePaid = fee * present;
 
@@ -397,17 +418,18 @@ contract JudgeCourt is ReentrancyGuard {
         totalBalances += gain * present;
 
         bool held = c.held;
-        for (uint256 i = 0; i < c.size; i++) {
+        uint256 mask = c.counted;
+        for (uint256 i = 0; i < c.seats; i++) {
             address judge = c.judges[i];
             seatedCase[judge] = 0;
-            if (c.votes[i] == Vote.NONE) {
+            if (_defaulted(c, i)) {
                 stakeOf[judge] -= required;
                 if (stakeOf[judge] == 0) {
                     judgeCount--;
                     stakedSince[judge] = 0;
                 }
                 emit StakeForfeited(caseId, judge, required);
-            } else {
+            } else if (mask & (1 << i) != 0) {
                 balanceOf[judge] += gain;
                 if (held && c.votes[i] == Vote.PASS) lockedOf[judge] += required;
             }
@@ -428,8 +450,8 @@ contract JudgeCourt is ReentrancyGuard {
         if (!c.held) revert NotHeld();
         c.held = false;
         uint256 cut = c.requiredStake * slashBps / 10_000;
-        for (uint256 i = 0; i < c.size; i++) {
-            if (c.votes[i] != Vote.PASS) continue;
+        for (uint256 i = 0; i < c.seats; i++) {
+            if (c.votes[i] != Vote.PASS || c.counted & (1 << i) == 0) continue;
             address judge = c.judges[i];
             lockedOf[judge] -= c.requiredStake;
             if (cut == 0) continue;
@@ -450,17 +472,20 @@ contract JudgeCourt is ReentrancyGuard {
 
     // ----------------------------------------------------------------- views
 
-    /// @notice True once the claim period is over with every seat taken.
+    /// @notice True once the claim period is over with every seat of the court taken.
     function isSeated(uint256 caseId) public view returns (bool) {
         Case storage c = _cases[caseId];
-        return c.state == CaseState.OPEN && c.seats == c.size && block.timestamp >= c.drawDeadline;
+        return c.state == CaseState.OPEN && c.seats >= c.size && block.timestamp >= c.drawDeadline;
     }
 
     function canClose(uint256 caseId) public view returns (bool) {
         Case storage c = _cases[caseId];
         if (c.state != CaseState.OPEN || block.timestamp < c.drawDeadline) return false;
         if (c.seats < c.size) return true;
-        return c.reveals == c.size || block.timestamp >= c.revealDeadline;
+        if (block.timestamp >= c.revealDeadline) return true;
+        // Early: everyone who committed has revealed, and nobody else can still commit.
+        return
+            c.reveals == c.commits && (c.commits == c.seats || block.timestamp >= c.commitDeadline);
     }
 
     /// @notice A Judge's ticket for a case; lower is better. Reverts until the seed is fixed.
@@ -493,6 +518,18 @@ contract JudgeCourt is ReentrancyGuard {
             if (c.judges[i] == who) return i;
         }
         return MAX_SEATS;
+    }
+
+    /// A seat of the court, or a reserve that committed: someone who has taken a position on
+    /// the evidence and may not sit on a later court that reviews it.
+    function _tookPart(Case storage c, address who) private view returns (bool) {
+        uint256 seat = _seatOf(c, who);
+        return seat < c.size || (seat < MAX_SEATS && c.commitments[seat] != bytes32(0));
+    }
+
+    /// A seat that owed a vote and gave none.
+    function _defaulted(Case storage c, uint256 seat) private view returns (bool) {
+        return c.votes[seat] == Vote.NONE && (seat < c.size || c.commitments[seat] != bytes32(0));
     }
 
     function _fixSeed(uint256 caseId, Case storage c) private {

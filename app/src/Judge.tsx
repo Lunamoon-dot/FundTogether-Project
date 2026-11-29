@@ -118,7 +118,8 @@ function Seat({ ctx, c }: { ctx: Ctx; c: Case }) {
   const mySeat = c.judges.indexOf(me)
   const committed = BigInt(c.commitments[mySeat]) !== 0n
   const revealed = c.votes[mySeat] !== Vote.NONE
-  const revealOpen = c.commits === c.size || snap.now >= c.commitDeadline
+  const revealOpen = c.commits === c.seats || snap.now >= c.commitDeadline
+  const reserve = mySeat >= c.size
   // The reasons are fixed at commit: their hash is part of the commitment. They are kept in
   // this browser so the reveal can send the very same text.
   const reasonKey = `ft-reason-${addresses.court}-${c.id}-${me}`
@@ -183,6 +184,12 @@ function Seat({ ctx, c }: { ctx: Ctx; c: Case }) {
         </div>
       )}
       <CaseBox ctx={ctx} c={c} />
+      {reserve && (
+        <p className="callout amber">
+          Bạn là Judge dự bị. Phiếu của bạn chỉ được tính (và được trả phí) khi một ghế chính không bỏ phiếu. Bạn không
+          buộc phải commit; nhưng đã commit thì phải reveal, nếu không sẽ mất tiền cọc của vụ này.
+        </p>
+      )}
 
       {!committed && snap.now < c.commitDeadline && (
         <>

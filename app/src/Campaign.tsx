@@ -347,13 +347,13 @@ export function CaseBox({ ctx, c }: { ctx: Ctx; c: Case }) {
   let headline: string
   if (c.state === CaseState.DRAWING) {
     headline = claiming
-      ? `Đang nhận ghế (${c.seats}/${c.size}) · ${timeLeft(snap.now, c.drawDeadline)}`
+      ? `Đang nhận ghế (${Math.min(c.seats, c.size)}/${c.size}${c.seats > c.size ? `, ${c.seats - c.size} dự bị` : ''}) · ${timeLeft(snap.now, c.drawDeadline)}`
       : `Không đủ ${c.size} Judge nhận ghế`
   } else if (c.state === CaseState.SEATED) {
-    const revealOpen = c.commits === c.size || snap.now >= c.commitDeadline
+    const revealOpen = c.commits === c.seats || snap.now >= c.commitDeadline
     headline = !revealOpen
-      ? `Đang commit (${c.commits}/${c.size}) · ${timeLeft(snap.now, c.commitDeadline)}`
-      : `Đang reveal (${c.reveals}/${c.size}) · ${timeLeft(snap.now, c.revealDeadline)}`
+      ? `Đang commit (${c.commits} phiếu) · ${timeLeft(snap.now, c.commitDeadline)}`
+      : `Đang reveal (${c.reveals}/${c.commits}) · ${timeLeft(snap.now, c.revealDeadline)}`
   } else {
     headline = `Kết quả: ${OUTCOMES[c.outcome]}`
   }
@@ -393,14 +393,18 @@ export function CaseBox({ ctx, c }: { ctx: Ctx; c: Case }) {
           {c.judges.slice(0, c.seats).map((judge, seat) => {
             const vote = c.votes[seat]
             const committed = BigInt(c.commitments[seat]) !== 0n
-            const full = c.seats === c.size
+            const full = c.seats >= c.size
+            const reserve = seat >= c.size
+            const uncounted = c.state === CaseState.CLOSED && vote !== Vote.NONE && (c.counted & (1 << seat)) === 0
             const text =
               vote !== Vote.NONE
-                ? `đã reveal: ${vote === Vote.PASS ? 'PASS' : 'FAIL'}`
+                ? `đã reveal: ${vote === Vote.PASS ? 'PASS' : 'FAIL'}${uncounted ? ' (không tính: tòa đã đủ phiếu)' : reserve && c.state === CaseState.CLOSED ? ' (tính thay cho ghế vắng)' : ''}`
                 : c.state === CaseState.CLOSED
-                  ? full
-                    ? 'vắng mặt — mất tiền cọc của vụ này'
-                    : 'đã nhận ghế, tòa không thành'
+                  ? !full
+                    ? 'đã nhận ghế, tòa không thành'
+                    : reserve && !committed
+                      ? 'không bỏ phiếu'
+                      : 'vắng mặt — mất tiền cọc của vụ này'
                   : c.state === CaseState.DRAWING
                     ? 'đang giữ ghế'
                     : committed
@@ -409,6 +413,7 @@ export function CaseBox({ ctx, c }: { ctx: Ctx; c: Case }) {
             return (
               <li key={judge}>
                 <b>{labelOf(judge)}</b>
+                {seat >= c.size && <span className="muted"> · dự bị</span>}
                 {judge === me && ' (bạn)'} — {text}
                 {c.reasons[seat] && <div className="reason">“{c.reasons[seat]}”</div>}
               </li>

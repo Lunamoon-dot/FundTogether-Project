@@ -520,9 +520,13 @@ contract ProtocolTest is Base {
         vm.expectRevert(JudgeCourt.TicketTooHigh.selector);
         court.claimSeat(caseId);
 
-        for (uint256 i = 0; i < 3; i++) {
+        // Three seats and two reserves, in ticket order.
+        JudgeCourt.Case memory c = court.getCase(caseId);
+        assertEq(c.seats, 5);
+        for (uint256 i = 0; i < 5; i++) {
+            assertEq(c.judges[i], order[i]);
             assertEq(court.seatedCase(order[i]), caseId);
-            assertEq(court.seatedCase(order[i + 3]), 0); // displaced Judges are free again
+            assertEq(court.seatedCase(order[i + 5]), 0); // displaced Judges are free again
         }
         vm.prank(order[0]);
         vm.expectRevert(JudgeCourt.CourtNotSeated.selector); // voting waits for the deadline
@@ -589,6 +593,7 @@ contract ProtocolTest is Base {
         vm.prank(seated[1]);
         court.commit(caseId, copied);
         _commit(caseId, seated[2], pass);
+        vm.warp(court.getCase(caseId).commitDeadline); // reserves stayed silent
 
         vm.prank(seated[1]);
         vm.expectRevert(JudgeCourt.CommitmentMismatch.selector);
@@ -628,6 +633,7 @@ contract ProtocolTest is Base {
         _commit(caseId, seated[0], JudgeCourt.Vote.PASS);
         _commit(caseId, seated[1], JudgeCourt.Vote.PASS);
         _commit(caseId, seated[2], JudgeCourt.Vote.FAIL);
+        vm.warp(court.getCase(caseId).commitDeadline); // reserves stayed silent
         _reveal(caseId, seated[0], JudgeCourt.Vote.PASS);
         _reveal(caseId, seated[1], JudgeCourt.Vote.PASS);
 
@@ -648,6 +654,117 @@ contract ProtocolTest is Base {
         // Rule 13b: two PASS votes are a ruling of this court, not yet a PASS of the milestone.
         assertEq(uint8(_milestone(id).stage), uint8(CampaignEscrow.CourtStage.EXTENSION));
         assertEq(escrow.getCampaign(id).creatorCredited, 0);
+    }
+
+    // ------------------------------------------------------ 4.3b reserve Judges
+
+    /// Rule 10b: a reserve's vote takes the place of a seat that gave none, so the court rules
+    /// instead of ending void.
+    function test_reserve_replacesAbsentSeat() public {
+        uint256 id = _createFunded();
+        uint256 caseId = _submit(id);
+        address[7] memory s = _drawWithReserves(caseId);
+        _commit(caseId, s[0], JudgeCourt.Vote.PASS);
+        _commit(caseId, s[1], JudgeCourt.Vote.FAIL);
+        _commit(caseId, s[3], JudgeCourt.Vote.PASS); // first reserve; seat 2 is absent
+        _commit(caseId, s[4], JudgeCourt.Vote.FAIL); // second reserve
+        vm.warp(court.getCase(caseId).commitDeadline);
+        _reveal(caseId, s[0], JudgeCourt.Vote.PASS);
+        _reveal(caseId, s[1], JudgeCourt.Vote.FAIL);
+        _reveal(caseId, s[3], JudgeCourt.Vote.PASS);
+        _reveal(caseId, s[4], JudgeCourt.Vote.FAIL);
+        escrow.settle(id); // everyone who committed has revealed
+
+        JudgeCourt.Case memory c = court.getCase(caseId);
+        assertEq(uint8(c.outcome), uint8(JudgeCourt.Outcome.PASS)); // PASS, FAIL, PASS
+        assertEq(c.counted, 1 | 2 | 8);
+        assertEq(escrow.getCampaign(id).judgePaid, 3 * FEE);
+        // The absent seat's stake is shared by the three whose votes counted.
+        assertEq(court.stakeOf(s[2]), STAKE - BOND);
+        assertEq(court.balanceOf(s[0]), FEE + BOND / 3);
+        assertEq(court.balanceOf(s[3]), FEE + BOND / 3);
+        // The second reserve was not needed: no fee, no penalty, stake free again.
+        assertEq(court.balanceOf(s[4]), 0);
+        assertEq(court.stakeOf(s[4]), STAKE);
+        assertEq(court.seatedCase(s[4]), 0);
+        assertEq(court.lockedOf(s[4]), 0);
+        // Only counted PASS votes are held for the appeal period.
+        assertEq(court.lockedOf(s[0]), BOND);
+        assertEq(court.lockedOf(s[3]), BOND);
+        assertEq(court.lockedOf(s[1]), 0);
+    }
+
+    /// Rules 10b, 26: a reserve's vote that was not counted is not held and not slashed.
+    function test_reserve_uncountedPassVote_isNotSlashed() public {
+        uint256 id = _createFunded();
+        uint256 caseId = _submit(id);
+        address[7] memory s = _drawWithReserves(caseId);
+        for (uint256 i = 0; i < 4; i++) {
+            _commit(caseId, s[i], JudgeCourt.Vote.PASS);
+        }
+        vm.warp(court.getCase(caseId).commitDeadline);
+        for (uint256 i = 0; i < 4; i++) {
+            _reveal(caseId, s[i], JudgeCourt.Vote.PASS);
+        }
+        escrow.settle(id);
+        assertEq(court.lockedOf(s[3]), 0);
+
+        vm.prank(alice);
+        escrow.appeal(id);
+        _runPanel(_caseOf(id), _fiveOf(JudgeCourt.Vote.FAIL));
+        escrow.settle(id);
+        assertEq(court.stakeOf(s[0]), STAKE - BOND); // counted PASS vote, overturned 5-0
+        assertEq(court.stakeOf(s[3]), STAKE); // the reserve's vote decided nothing
+    }
+
+    /// Rule 10b: a reserve owes nothing until it commits; once it has, it must reveal.
+    function test_reserve_owesAVoteOnlyAfterCommitting() public {
+        uint256 id = _createFunded();
+        uint256 caseId = _submit(id);
+        address[7] memory s = _drawWithReserves(caseId);
+        for (uint256 i = 0; i < 3; i++) {
+            _commit(caseId, s[i], JudgeCourt.Vote.FAIL);
+        }
+        _commit(caseId, s[3], JudgeCourt.Vote.PASS); // commits, then stays silent
+        vm.warp(court.getCase(caseId).commitDeadline);
+        for (uint256 i = 0; i < 3; i++) {
+            _reveal(caseId, s[i], JudgeCourt.Vote.FAIL);
+        }
+        vm.expectRevert(CampaignEscrow.NothingToSettle.selector); // the reserve may still reveal
+        escrow.settle(id);
+        vm.warp(court.getCase(caseId).revealDeadline);
+        escrow.settle(id);
+
+        assertEq(court.stakeOf(s[3]), STAKE - BOND); // committed and withheld: forfeits
+        assertEq(court.stakeOf(s[4]), STAKE); // never committed: owed nothing
+        assertEq(court.balanceOf(s[0]), FEE + BOND / 3);
+    }
+
+    /// Rule 10b: a reserve that committed has taken a position and cannot sit on a later court
+    /// for the same evidence; one that stayed silent can.
+    function test_reserve_thatCommitted_isExcludedLater() public {
+        uint256 id = _createFunded();
+        uint256 caseId = _submit(id);
+        address[7] memory s = _drawWithReserves(caseId);
+        _commit(caseId, s[0], JudgeCourt.Vote.PASS);
+        _commit(caseId, s[1], JudgeCourt.Vote.PASS);
+        _commit(caseId, s[2], JudgeCourt.Vote.FAIL);
+        _commit(caseId, s[3], JudgeCourt.Vote.PASS);
+        vm.warp(court.getCase(caseId).commitDeadline);
+        _reveal(caseId, s[0], JudgeCourt.Vote.PASS);
+        _reveal(caseId, s[1], JudgeCourt.Vote.PASS);
+        _reveal(caseId, s[2], JudgeCourt.Vote.FAIL);
+        _reveal(caseId, s[3], JudgeCourt.Vote.PASS);
+        escrow.settle(id); // split PASS: an extension court opens
+        uint256 extension = _caseOf(id);
+        assertTrue(extension != caseId);
+
+        vm.roll(block.number + 1);
+        vm.prank(s[3]);
+        vm.expectRevert(JudgeCourt.Conflicted.selector);
+        court.claimSeat(extension);
+        vm.prank(s[4]);
+        court.claimSeat(extension);
     }
 
     // ---------------------------------------------------------- 4.4 Judge pay
@@ -705,7 +822,7 @@ contract ProtocolTest is Base {
             oddCourt.claimSeat(1);
         }
         vm.warp(oddCourt.getCase(1).drawDeadline);
-        address[5] memory seated = oddCourt.getCase(1).judges;
+        address[7] memory seated = oddCourt.getCase(1).judges;
         for (uint256 i = 0; i < 2; i++) {
             bytes32 commitment = oddCourt.hashVote(
                 1, seated[i], JudgeCourt.Vote.PASS, _salt(seated[i]), keccak256("reason")
@@ -752,6 +869,7 @@ contract ProtocolTest is Base {
         court.commit(caseId, commitment);
         _commit(caseId, seated[1], JudgeCourt.Vote.PASS);
         _commit(caseId, seated[2], JudgeCourt.Vote.PASS);
+        vm.warp(court.getCase(caseId).commitDeadline); // reserves stayed silent
         _reveal(caseId, seated[1], JudgeCourt.Vote.PASS);
         vm.startPrank(seated[0]);
         // The reasons were fixed when the vote was committed: another Judge's cannot be copied.

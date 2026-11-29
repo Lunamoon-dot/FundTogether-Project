@@ -97,8 +97,8 @@ async function draw(caseId) {
   const now = (await client.getBlock()).timestamp
   if (drawDeadline > now) await warp(Number(drawDeadline - now))
   const seated = await read('court', 'getCase', [caseId])
-  if (seated.seats !== seated.size) throw new Error(`could not seat a court for case ${caseId}`)
-  return seated.judges.slice(0, seated.size)
+  if (seated.seats < seated.size) throw new Error(`could not seat a court for case ${caseId}`)
+  return seated.judges.slice(0, seated.seats)
 }
 
 const REASONS = { [PASS]: 'Đã mở từng đường dẫn; mọi tiêu chí đều đạt.', [FAIL]: 'Có tiêu chí chưa đạt theo bằng chứng đã nộp.' }
@@ -106,15 +106,22 @@ const REASONS = { [PASS]: 'Đã mở từng đường dẫn; mọi tiêu chí đ
 /** Seats the campaign's current court (three Judges, two for an extension, five for an
  *  appeal), has each commit and reveal the given vote with its reasons, then settles. */
 async function rule(id, caseId, votes) {
-  const judges = await draw(caseId)
+  // `votes` follows ticket order: the court's seats, then its reserves. null = stays silent.
+  const judges = (await draw(caseId)).slice(0, votes.length)
   if (judges.length !== votes.length) throw new Error(`case ${caseId} seats ${judges.length} Judges`)
   const salts = judges.map((judge) => keccak256(toHex(`${caseId}:${judge}`)))
   for (let i = 0; i < judges.length; i++) {
+    if (votes[i] === null) continue
     const reasonHash = keccak256(toHex(REASONS[votes[i]]))
     const commitment = await read('court', 'hashVote', [caseId, judges[i], votes[i], salts[i], reasonHash])
     await tx(judges[i], 'court', 'commit', [caseId, commitment])
   }
+  // Reserves that stay silent keep reveals closed until the commit deadline.
+  const { commitDeadline } = await read('court', 'getCase', [caseId])
+  const now = (await client.getBlock()).timestamp
+  if (commitDeadline > now) await warp(Number(commitDeadline - now))
   for (let i = 0; i < judges.length; i++) {
+    if (votes[i] === null) continue
     await tx(judges[i], 'court', 'reveal', [caseId, votes[i], salts[i], REASONS[votes[i]]])
   }
   await tx(0, 'escrow', 'settle', [id])
@@ -186,9 +193,9 @@ const course = await create(BACKER_B, 'Khóa học Solidity miễn phí bằng t
   [
     { title: 'Phần 1: ngôn ngữ cơ bản', budget: 200n, criteria: ['Có 6 video công khai', 'Mỗi video có bài tập kèm lời giải trong repo'] },
     { title: 'Phần 2: bảo mật hợp đồng', budget: 250n, criteria: ['Có 6 video công khai', 'Repo có ví dụ cho từng lỗi được giảng'] },
-  ], 100n, BigInt(7 * DAY))
+  ], 100n, BigInt(30 * DAY)) // long enough to stay open through the rest of this script
 await contribute(BACKER_A, course, 200n)
-await rule(course, await submit(course, 'Phần 1 đã phát hành.', [{ type: 'URL', url: 'https://example.org/khoa-hoc/phan-1' }]), [PASS, PASS, PASS])
+await rule(course, await submit(course, 'Phần 1 đã phát hành.', [{ type: 'URL', url: 'https://example.org/khoa-hoc/phan-1' }]), [PASS, PASS, null, PASS]) // seat 3 absent: the first reserve's vote counts
 await finalize(course)
 campaign = await read('escrow', 'getCampaign', [course])
 expect(campaign.state === 1 && campaign.current === 1 && campaign.creatorCredited === 194n * USDC, 'a paid milestone opens the round for the next one')
@@ -222,4 +229,4 @@ const seated = await draw(openCase)
 const escrowBalance = await read('token', 'balanceOf', [deployment.escrow])
 expect(escrowBalance === (291n + 54n + 300n + 194n + 100n + 400n) * USDC, 'escrow holds exactly what it still owes')
 console.log(`Đã nạp 4 campaign: #${icons} hoàn tiền, #${docs} đang gọi vốn, #${course} gọi vốn theo milestone (đang mở vòng 2), #${lib} đang chờ tòa #${openCase}.`)
-console.log('Judge của tòa đang mở:', seated.map((j) => `Judge ${accounts.findIndex((a) => a.address === j) - 4}`).join(', '))
+console.log('Judge của tòa đang mở (3 ghế chính, rồi dự bị):', seated.map((j) => `Judge ${accounts.findIndex((a) => a.address === j) - 4}`).join(', '))

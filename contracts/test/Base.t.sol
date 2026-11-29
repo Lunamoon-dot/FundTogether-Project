@@ -108,8 +108,15 @@ abstract contract Base is Test {
     }
 
     /// Every Judge of the fixture claims a seat; the lowest tickets keep theirs. Returns at the
-    /// end of the claim period, with the court seated.
+    /// end of the claim period, with the court seated: its seats first, then the reserves.
     function _drawAll(uint256 caseId) internal returns (address[5] memory seated) {
+        address[7] memory all = _drawWithReserves(caseId);
+        for (uint256 i = 0; i < 5; i++) {
+            seated[i] = all[i];
+        }
+    }
+
+    function _drawWithReserves(uint256 caseId) internal returns (address[7] memory seated) {
         vm.roll(block.number + 1);
         for (uint256 i = 0; i < judges.length; i++) {
             vm.prank(judges[i]);
@@ -140,7 +147,7 @@ abstract contract Base is Test {
     }
 
     /// Seats a court of any size and plays it out. A seat given Vote.NONE neither commits nor
-    /// reveals. Leaves the case ready to close.
+    /// reveals, and neither do the reserves. Leaves the case ready to close.
     function _runPanel(uint256 caseId, JudgeCourt.Vote[5] memory votes)
         internal
         returns (address[5] memory seated)
@@ -154,7 +161,7 @@ abstract contract Base is Test {
                 voters++;
             }
         }
-        if (voters < c.size) vm.warp(c.commitDeadline);
+        vm.warp(c.commitDeadline); // the reserves stay silent, so reveals open at the deadline
         for (uint256 i = 0; i < c.size; i++) {
             if (votes[i] != JudgeCourt.Vote.NONE) _reveal(caseId, seated[i], votes[i]);
         }
