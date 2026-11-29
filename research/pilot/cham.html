@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Thử nghiệm Judge</title>
+<style>
+  :root { --bg: #f4f5f7; --panel: #fff; --ink: #1c2330; --muted: #5d6677; --line: #d9dde5; --accent: #0f4c9c; --pass: #1a7f4b; --fail: #b3261e; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #14171c; --panel: #1e232b; --ink: #e8ebf0; --muted: #9aa3b2; --line: #333a46; --accent: #7fb0f5; --pass: #5fcf95; --fail: #f08a82; }
+  }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.55 system-ui, "Segoe UI", sans-serif; }
+  main { max-width: 760px; margin: 0 auto; padding: 24px 16px 64px; }
+  h1 { font-size: 1.4rem; margin: 0 0 8px; }
+  h2 { font-size: 1.15rem; margin: 0 0 12px; }
+  h3 { font-size: .8rem; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); margin: 18px 0 6px; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 18px; margin-top: 16px; }
+  .muted { color: var(--muted); }
+  pre { white-space: pre-wrap; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 12px; margin: 0; font: 14px/1.5 ui-monospace, Consolas, monospace; }
+  input, textarea { width: 100%; box-sizing: border-box; padding: 9px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--ink); font: inherit; }
+  textarea { min-height: 70px; }
+  .row { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 14px; }
+  button { padding: 10px 18px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); color: var(--ink); font: inherit; font-weight: 600; cursor: pointer; }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  button.pass { border-color: var(--pass); color: var(--pass); }
+  button.fail { border-color: var(--fail); color: var(--fail); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  @media (prefers-color-scheme: dark) { button.primary { color: #10151c; } }
+  progress { width: 100%; height: 8px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Thử nghiệm Judge</h1>
+  <div id="app"></div>
+</main>
+<script src="cases.js"></script>
+<script>
+const KEY = 'ft-pilot-v1'
+const app = document.getElementById('app')
+const load = () => { try { return JSON.parse(localStorage.getItem(KEY)) } catch { return null } }
+const save = (s) => { try { localStorage.setItem(KEY, JSON.stringify(s)) } catch { /* trang vẫn chạy, chỉ không nhớ tiến độ */ } }
+const esc = (t) => t.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]))
+let state = load()
+let shownAt = 0
+
+function shuffle(ids) {
+  for (let i = ids.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1))
+    ;[ids[i], ids[j]] = [ids[j], ids[i]]
+  }
+  return ids
+}
+
+function start() {
+  app.innerHTML = `
+    <div class="panel">
+      <h2>Cách làm</h2>
+      <p>Bạn sẽ chấm ${CASES.length} vụ. Mỗi vụ gồm tiêu chí nghiệm thu của một milestone và bằng chứng creator đã nộp.
+      Chọn <b>PASS</b> khi <b>mọi</b> tiêu chí đều đạt theo bằng chứng, <b>FAIL</b> khi có ít nhất một tiêu chí không đạt.</p>
+      <p>Làm một mình, không trao đổi với người khác, không xem tệp đáp án. Không quay lại sửa được vụ đã chấm.
+      Thời gian mỗi vụ được ghi lại nhưng không giới hạn.</p>
+      <label>Tên hoặc mã của bạn<input id="who" placeholder="Ví dụ: TV1"></label>
+      <div class="row"><button class="primary" id="go">Bắt đầu</button></div>
+    </div>`
+  document.getElementById('go').onclick = () => {
+    const who = document.getElementById('who').value.trim()
+    if (!who) return
+    state = { participant: who, startedAt: new Date().toISOString(), order: shuffle(CASES.map((c) => c.id)), answers: [] }
+    save(state)
+    render()
+  }
+}
+
+function question() {
+  const index = state.answers.length
+  const c = CASES.find((x) => x.id === state.order[index])
+  shownAt = Date.now()
+  app.innerHTML = `
+    <p class="muted">${esc(state.participant)} · vụ ${index + 1} trên ${CASES.length}</p>
+    <progress max="${CASES.length}" value="${index}"></progress>
+    <div class="panel">
+      <h2>${esc(c.title)}</h2>
+      <h3>Tiêu chí nghiệm thu</h3>
+      <ol>${c.criteria.map((t) => `<li>${esc(t)}</li>`).join('')}</ol>
+      <h3>Bằng chứng đã nộp</h3>
+      <pre>${esc(c.evidence)}</pre>
+      <h3>Lý do của bạn</h3>
+      <textarea id="reason" placeholder="Ghi ngắn theo từng tiêu chí, như khi làm Judge thật."></textarea>
+      <div class="row">
+        <button class="pass" data-vote="PASS" disabled>PASS</button>
+        <button class="fail" data-vote="FAIL" disabled>FAIL</button>
+      </div>
+    </div>`
+  const reason = document.getElementById('reason')
+  const buttons = [...app.querySelectorAll('button[data-vote]')]
+  reason.oninput = () => buttons.forEach((b) => (b.disabled = !reason.value.trim()))
+  buttons.forEach((b) => (b.onclick = () => {
+    state.answers.push({ id: c.id, vote: b.dataset.vote, seconds: Math.round((Date.now() - shownAt) / 1000), reason: reason.value.trim() })
+    save(state)
+    render()
+  }))
+}
+
+function finish() {
+  const name = `ket-qua-${state.participant.replace(/[^\w-]+/g, '_')}.json`
+  const url = URL.createObjectURL(new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' }))
+  app.innerHTML = `
+    <div class="panel">
+      <h2>Xong. Cảm ơn bạn.</h2>
+      <p>Tải tệp kết quả và đặt vào thư mục <code>research/pilot/results/</code>. Đừng xem đáp án trước khi mọi người nộp xong.</p>
+      <div class="row">
+        <a href="${url}" download="${name}"><button class="primary">Tải ${name}</button></a>
+        <button id="reset">Xóa và làm lại từ đầu</button>
+      </div>
+    </div>`
+  document.getElementById('reset').onclick = () => {
+    if (!confirm('Xóa toàn bộ câu trả lời trên máy này?')) return
+    try { localStorage.removeItem(KEY) } catch { /* không có gì để xóa */ }
+    state = null
+    render()
+  }
+}
+
+function render() {
+  if (!state) return start()
+  if (state.answers.length < CASES.length) return question()
+  finish()
+}
+render()
+</script>
+</body>
+</html>
