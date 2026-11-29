@@ -4,7 +4,9 @@ Dùng cho buổi thuyết trình. Chạy hoàn toàn trên máy cá nhân, khôn
 
 ## Chuẩn bị (trước khi vào phòng)
 
-1. Mở terminal ở thư mục dự án, chạy `npm run dev` và đợi dòng `[3/3] Khởi động giao diện web…`.
+1. Mở terminal ở thư mục dự án, chạy `npm run dev` và đợi tới khi hiện dòng
+   `Local: http://localhost:5173/`. Bước `[2/3]` mất 2–3 phút; chạy `npm run seed` trước khi
+   nó xong sẽ báo lỗi và phải làm lại từ đầu.
 2. Ở terminal thứ hai, chạy `npm run seed`. Lệnh in ra 4 campaign mẫu và danh sách Judge của
    tòa đang mở; ghi lại ba Judge đầu (ghế chính).
 3. Mở `http://localhost:5173`. Để sẵn terminal thứ hai cho bước 6.
