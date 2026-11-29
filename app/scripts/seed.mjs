@@ -74,6 +74,8 @@ async function contribute(from, id, amount) {
 
 async function submit(id, note, items) {
   const creator = (await read('escrow', 'getCampaign', [id])).creator
+  // The first evidence of a milestone carries the creator's deposit (10% of its budget).
+  await tx(creator, 'token', 'approve', [deployment.escrow, maxUint256])
   await tx(creator, 'escrow', 'submitEvidence', [id, JSON.stringify({ version: 1, note, items })])
   return currentCase(id)
 }
@@ -136,8 +138,11 @@ async function finalize(id) {
   await tx(0, 'escrow', 'settle', [id])
 }
 
-/** Appeals the PASS on the current milestone and returns the appeal court's case. */
-async function appeal(from, id) {
+/** Appeals the PASS on the current milestone and returns the appeal court's case. `partner`
+ *  first pays `share` of the bond; `from` pays the rest, which opens the appeal. */
+async function appeal(from, id, partner, share) {
+  await tx(partner, 'token', 'approve', [deployment.escrow, maxUint256])
+  await tx(partner, 'escrow', 'fundAppeal', [id, share * USDC])
   await tx(from, 'token', 'approve', [deployment.escrow, maxUint256])
   await tx(from, 'escrow', 'appeal', [id])
   return currentCase(id)
@@ -171,12 +176,15 @@ await rule(icons, await submit(icons, 'Bản phát hành đầu.', [{ type: 'URL
 // gives the third PASS vote.
 await rule(icons, await submit(icons, 'Đã bổ sung trang xem trước.', [{ type: 'URL', url: 'https://example.org/icons/v1.1' }]), [PASS, PASS, FAIL])
 await rule(icons, await currentCase(icons), [PASS, FAIL])
-// A backer appeals. Five new Judges overturn the PASS four to one: the three Judges who had
-// voted PASS lose their stake (3 x 20), half of it to the appellant.
-await rule(icons, await appeal(BACKER_C, icons), [FAIL, FAIL, FAIL, FAIL, PASS])
+// Two people carry the appeal, half the bond of 24 each. Five new Judges overturn the PASS
+// four to one: the three Judges who had voted PASS lose their stake (3 x 20), half of it to
+// the two appellants. The creator's deposit of 30 goes to the backers.
+await rule(icons, await appeal(BACKER_C, icons, BACKER_A, 12n), [FAIL, FAIL, FAIL, FAIL, PASS])
 let campaign = await read('escrow', 'getCampaign', [icons])
-expect(campaign.state === 4 && campaign.refundPool === 291n * USDC, 'the refund is 300 minus fees, less what the slashed stake gave back')
-expect((await read('escrow', 'bondCredit', [accounts[BACKER_C].address])) === 54n * USDC, 'a successful appeal returns the bond with a reward')
+expect(campaign.state === 4 && campaign.refundPool === 321n * USDC, 'the refund is 300 minus fees, plus what the slashed stake gave back and the forfeited deposit')
+for (const who of [BACKER_A, BACKER_C]) {
+  expect((await read('escrow', 'bondCredit', [accounts[who].address])) === 27n * USDC, 'a successful appeal returns each share of the bond with its share of the reward')
+}
 
 // --- C: still raising money -------------------------------------------------------------
 const docs = await create(BACKER_B, 'Bản dịch tiếng Việt tài liệu Solidity', 'Dịch và duy trì bản tiếng Việt của tài liệu chính thức.', 'CONTENT',
@@ -227,6 +235,8 @@ const openCase = await submit(lib, 'Bộ đo và báo cáo đã có trong repo.'
 const seated = await draw(openCase)
 
 const escrowBalance = await read('token', 'balanceOf', [deployment.escrow])
-expect(escrowBalance === (291n + 54n + 300n + 194n + 100n + 400n) * USDC, 'escrow holds exactly what it still owes')
+// Refund pool of #1, appeal credits, #2, #3 (unwithdrawn payout and open round), #4, then the
+// creator deposits: two returned and not yet withdrawn (20, 60), one held (40).
+expect(escrowBalance === (321n + 54n + 300n + 194n + 100n + 400n + 20n + 60n + 40n) * USDC, 'escrow holds exactly what it still owes')
 console.log(`Đã nạp 4 campaign: #${icons} hoàn tiền, #${docs} đang gọi vốn, #${course} gọi vốn theo milestone (đang mở vòng 2), #${lib} đang chờ tòa #${openCase}.`)
 console.log('Judge của tòa đang mở (3 ghế chính, rồi dự bị):', seated.map((j) => `Judge ${accounts.findIndex((a) => a.address === j) - 4}`).join(', '))

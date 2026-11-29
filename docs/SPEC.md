@@ -1,4 +1,4 @@
-# FundTogether — SPEC v1.5
+# FundTogether — SPEC v1.6
 
 Tài liệu chuẩn duy nhất. Mã lệch với tài liệu này là lỗi của một trong hai và phải sửa ngay.
 Mọi thay đổi luật là một phiên bản mới (v1.1, …) và có một dòng trong `DECISIONS.md`.
@@ -38,6 +38,7 @@ giao dịch: hợp đồng phát chuỗi đó trong event và chỉ lưu `keccak
 | `minContribution` | Mức góp tối thiểu | 1 USDC |
 | `correctionWindow` | Thời gian nộp lại sau khi bị FAIL | 3 ngày |
 | `appealWindow` | Thời gian được kháng cáo sau một phán quyết PASS | 2 ngày |
+| `depositBps` | Tiền đặt cọc của creator cho mỗi milestone, theo tỉ lệ ngân sách của nó | 1000 (10%) |
 | `stakeFloor` | Mức cọc tối thiểu cho một ghế | 20 USDC |
 | `stakeRateBps` | Tỉ lệ ngân sách milestone mà mỗi ghế phải cọc | 500 (5%) |
 | `stakeMaturity` | Thời gian tiền cọc phải nằm yên trước khi vụ xét mở | 0 ở local, 1 ngày trên Arc testnet |
@@ -82,6 +83,12 @@ từng milestone** (`roundWindow > 0`); khi đó:
 5. Creator gọi `submitEvidence` với chuỗi bằng chứng trước hạn nộp. Hợp đồng mở một vụ xét
    cho tòa đầu gồm 3 Judge.
    Quá hạn mà chưa nộp: `REFUNDING` (lý do `SUBMISSION_MISSED`).
+5b. Bản nộp đầu tiên của mỗi milestone kèm tiền đặt cọc của creator, bằng `depositBps` của
+   `b_i`. Không có tiền đặt cọc thì không nộp được. Bản nộp lại (luật 7) không cần đặt thêm.
+5c. Tiền đặt cọc trả lại đủ cho creator khi milestone có phán quyết chung cuộc PASS, và khi
+   campaign kết thúc vì `PROTOCOL_FAIL`. Nó nhập vào quỹ hoàn (luật 17) khi campaign kết thúc
+   mà milestone đó đã có ít nhất một bản nộp: FAIL chung cuộc lần hai, hoặc creator không
+   nộp lại sau một FAIL. Creator chưa nộp gì thì chưa đặt cọc, nên không mất gì.
 6. Phán quyết chung cuộc PASS: creator được ghi có `b_i` trừ tổng phí Judge đã tính vào
    milestone đó, và milestone kế tiếp bắt đầu. Milestone cuối PASS: campaign `COMPLETED`.
 7. Phán quyết chung cuộc FAIL lần đầu: creator được nộp lại đúng một lần trong
@@ -156,9 +163,14 @@ từng milestone** (`roundWindow > 0`); khi đó:
     nộp lại (luật 7). PASS là tạm thời: nó thành chung cuộc khi hết `appealWindow` mà không ai
     kháng cáo, và chỉ khi đó mới áp dụng luật 6. Phí của mỗi tòa được trả ngay khi tòa đó ra
     phán quyết.
-23. Bất kỳ ví nào cũng kháng cáo được một PASS tạm thời, một lần cho mỗi bản nộp. Người kháng
-    cáo đặt cược `8 f_i`: `5 f_i` là phí tối đa của tòa kháng cáo, `3 f_i` là khoản bồi thường
+23. Bất kỳ ví nào cũng kháng cáo được một PASS tạm thời, một lần cho mỗi bản nộp. Kháng cáo
+    cần tiền cược `8 f_i`: `5 f_i` là phí tối đa của tòa kháng cáo, `3 f_i` là khoản bồi thường
     cho creator nếu kháng cáo không đổi được gì. Không có bỏ phiếu theo số tiền đã góp.
+23b. Tiền cược có thể do nhiều ví cùng góp trong `appealWindow`. Mỗi phần góp ít nhất `f_i`,
+    hoặc đúng bằng phần còn thiếu; không ai góp được quá phần còn thiếu. Tòa kháng cáo mở
+    ngay khi đủ tiền cược. Hết hạn mà chưa đủ: mọi phần góp được trả lại và PASS thành chung
+    cuộc. Mọi khoản mà luật 25–27 trả cho "người kháng cáo" được chia theo tỉ lệ đã góp;
+    phần lẻ do làm tròn về ví góp cuối cùng.
 24. Tòa kháng cáo gồm 5 Judge, lập theo luật 9–13 với hạt giống mới (hash của block mở tòa
     kháng cáo), và loại Judge của mọi tòa trước đó trên cùng bản nộp. Nó xét lại đúng bản nộp
     và tiêu chí đó. Ba phiếu FAIL lật phán quyết thành FAIL chung cuộc; ba phiếu PASS giữ
@@ -177,13 +189,13 @@ từng milestone** (`roundWindow > 0`); khi đó:
 ### 4.6 Hoàn tiền và sổ sách
 
 17. Khi vào `REFUNDING`, quỹ hoàn được chốt: `refundPool = raised − đã ghi có cho creator − phí
-    Judge đã trả`. Mỗi backer tự nhận `đóng góp × refundPool / raised`, đúng một lần. Milestone
+    Judge đã trả + tiền đặt cọc của creator bị mất (luật 5c)`. Mỗi backer tự nhận `đóng góp × refundPool / raised`, đúng một lần. Milestone
     đã trả không bị đảo ngược. Với gọi vốn theo từng milestone, `đóng góp` và `raised` trong
     công thức chia là của vòng hiện tại (luật 4c); `refundPool` khi đó bằng tiền của vòng ấy trừ
     phí Judge mà milestone ấy đã trả.
 18. Mọi khoản chi là pull: creator, Judge và backer tự rút. Mọi số tiền là số nguyên.
 19. Bất biến, đúng sau mọi giao dịch:
-    - số dư token của escrow `= Σ (raised − creator đã rút − phí Judge đã trả − đã hoàn) + tiền cược kháng cáo đang giữ + các khoản chờ rút (tiền cược trả lại, thưởng, bồi thường)`;
+    - số dư token của escrow `= Σ (raised − creator đã rút − phí Judge đã trả − đã hoàn) + tiền đặt cọc bị mất đã nhập quỹ hoàn + tiền cược kháng cáo đang giữ + tiền đặt cọc của creator đang giữ + các khoản chờ rút (tiền cược và tiền đặt cọc trả lại, thưởng, bồi thường)`;
     - số dư token của tòa `= tổng tiền cọc của Judge + số dư chờ rút + phần bị khóa`;
     - creator chỉ được ghi có sau phán quyết chung cuộc PASS, và không quá `b_i` cho mỗi milestone;
     - phí tính vào một milestone không quá `20 f_i`, luôn nhỏ hơn `b_i`;
@@ -299,6 +311,16 @@ cột đều trả bằng cột khác. Ba điều rút ra:
   lại trả cho việc tồi ở ít nhất 49% số vụ, kể cả khi soát lại mọi phán quyết PASS. Luật tòa
   không sửa được điểm này; nó thuộc về chi phí của kẻ tấn công (mức cọc, mức phạt).
 
+Gian lận có lãi không (`research/attack_cost.py`): trước v1.6 creator nộp việc tồi không mất
+gì, nên lãi kỳ vọng đúng bằng xác suất được trả (8,3% ngân sách khi không ai kháng cáo). Tiền
+đặt cọc 10% làm việc đó lỗ ở điểm chuẩn (cần 9,0% để hòa vốn) và bù cho backer phí Judge của
+một milestone bị FAIL. Nó không đủ ở hai trường hợp: Judge kém hơn điểm chuẩn (đúng 67% thì
+cần cọc khoảng 40%), và creator kiêm chủ nhiều ví Judge (giữ 10% số vé đã cần cọc 26%, giữ
+20% cần 61%). Mức phạt Judge không bù được: nhiều nhất 5 phiếu PASS bị phạt, tức 25% ngân
+sách, và chỉ khi có người kháng cáo; ở điểm chuẩn kẻ giữ 20% số vé mất kỳ vọng 2,1% ngân
+sách trong khi được trả ở 11,2% số vụ. Cái giá của tiền đặt cọc: creator phải có sẵn 10%
+ngân sách milestone đầu, và creator làm tốt vẫn mất nó ở khoảng 1,4% số vụ bị từ chối oan.
+
 Không sửa được trong phạm vi "pool mở, dựa trên tiền cọc, không admin":
 
 - **Một người nhiều ví (Sybil), tức tấn công tuyến tính theo vốn.** Mỗi ví một vé không cản
@@ -351,6 +373,5 @@ Chưa làm, đã có phương án (xem báo cáo):
 - Sau khi hạt giống được ghi, ai cũng tính được vé của mọi ví, tức biết trước ai có thể ngồi
   tòa trước khi họ bỏ phiếu.
 - Lý do là văn bản tự do; chưa có dạng đạt hay không đạt theo từng tiêu chí để máy đọc được.
-- Tiền cược kháng cáo do một ví đặt; chưa gom được từ nhiều người.
 - **Chưa đo.** Độ chính xác của Judge và tỉ lệ vắng mặt là giả định. Phiếu bầu không đủ để
   đo chúng; cần khoảng 100 vụ có đáp án biết trước trong đợt thử trên testnet.

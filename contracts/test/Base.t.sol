@@ -34,7 +34,7 @@ abstract contract Base is Test {
         usdc = new MockUSDC();
         // Stake: floor 20 USDC, 5% of the milestone budget, mature after one day.
         escrow = new CampaignEscrow(
-            usdc, 1 * USDC, 3 * DAY, 2 * DAY, 20 * USDC, 500, DAY, DAY, DAY, DAY
+            usdc, 1 * USDC, 3 * DAY, 2 * DAY, _depositBps(), 20 * USDC, 500, DAY, DAY, DAY, DAY
         );
         court = escrow.court();
         _fundAccount(creator);
@@ -48,6 +48,11 @@ abstract contract Base is Test {
             court.stake(STAKE);
         }
         vm.warp(block.timestamp + DAY + 1);
+    }
+
+    /// The creator deposit is off in the shared fixture; Deposit.t.sol turns it on.
+    function _depositBps() internal pure virtual returns (uint256) {
+        return 0;
     }
 
     function _fundAccount(address who) internal {

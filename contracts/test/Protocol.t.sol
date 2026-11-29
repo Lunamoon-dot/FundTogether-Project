@@ -792,7 +792,7 @@ contract ProtocolTest is Base {
     /// Rule 15: an odd forfeited amount leaves its remainder locked.
     function test_forfeitedBond_remainderIsSunk() public {
         CampaignEscrow odd =
-            new CampaignEscrow(usdc, USDC, 3 * DAY, 2 * DAY, BOND + 1, 0, 0, DAY, DAY, DAY);
+            new CampaignEscrow(usdc, USDC, 3 * DAY, 2 * DAY, 0, BOND + 1, 0, 0, DAY, DAY, DAY);
         JudgeCourt oddCourt = odd.court();
         for (uint256 i = 0; i < 3; i++) {
             vm.startPrank(judges[i]);

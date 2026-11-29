@@ -67,8 +67,9 @@ contract CampaignEscrow is ReentrancyGuard, IConflictSource {
         uint8 submissions; // 1 = first evidence, 2 = the single correction
         uint8 courts; // courts opened at the current stage (max 2)
         CourtStage stage;
-        address appellant;
+        uint256 appealRaised; // paid towards the appeal bond of the current submission
         uint256 fees; // Judge fees charged to this milestone so far
+        uint256 deposit; // the creator's deposit, held until the milestone passes or ends
         uint256 caseId;
         uint256 firstCaseId; // first court's PASS whose Judges' stake is held; 0 = none
         uint256 extensionCaseId; // the same for the extension
@@ -90,6 +91,9 @@ contract CampaignEscrow is ReentrancyGuard, IConflictSource {
     uint256 public immutable minContribution;
     uint64 public immutable correctionWindow;
     uint64 public immutable appealWindow;
+    /// The creator's deposit with the first evidence of a milestone, as a share of its budget.
+    /// It comes back when the milestone passes and goes to the backers when it ends in FAIL.
+    uint256 public immutable depositBps;
 
     uint256 public campaignCount;
     mapping(uint256 => Campaign) private _campaigns;
@@ -104,6 +108,11 @@ contract CampaignEscrow is ReentrancyGuard, IConflictSource {
     /// withdrawn (returned bonds, appeal rewards, delay compensation).
     uint256 public bondsHeld;
     mapping(address => uint256) public bondCredit;
+    uint256 public depositsHeld;
+    /// Who paid how much of the appeal bond of the campaign's current submission. At most
+    /// eight entries: each is at least one fee, or whatever was still missing.
+    mapping(uint256 => address[]) private _appealBackers;
+    mapping(uint256 => uint256[]) private _appealAmounts;
 
     event CampaignCreated(
         uint256 indexed campaignId,
@@ -138,6 +147,19 @@ contract CampaignEscrow is ReentrancyGuard, IConflictSource {
         address indexed appellant,
         uint256 bond,
         uint256 caseId
+    );
+    /// A share of the appeal bond; the appeal opens once the bond is complete.
+    event AppealFunded(
+        uint256 indexed campaignId,
+        uint256 indexed milestoneId,
+        address indexed backer,
+        uint256 amount,
+        uint256 raised
+    );
+    event DepositPosted(uint256 indexed campaignId, uint256 indexed milestoneId, uint256 amount);
+    /// `forfeited`: the milestone ended in FAIL and the deposit joined the refund pool.
+    event DepositSettled(
+        uint256 indexed campaignId, uint256 indexed milestoneId, uint256 amount, bool forfeited
     );
     /// `overturned` is false both when the appeal court agreed and when no appeal court ruled.
     /// `slashed` is the stake taken from the Judges who had voted PASS, `reward` the part of it
@@ -177,6 +199,7 @@ contract CampaignEscrow is ReentrancyGuard, IConflictSource {
         uint256 minContribution_,
         uint64 correctionWindow_,
         uint64 appealWindow_,
+        uint256 depositBps_,
         uint256 stakeFloor_,
         uint256 stakeRateBps_,
         uint64 stakeMaturity_,
@@ -185,10 +208,12 @@ contract CampaignEscrow is ReentrancyGuard, IConflictSource {
         uint64 revealWindow_
     ) {
         require(minContribution_ > 0 && correctionWindow_ > 0 && appealWindow_ > 0);
+        require(depositBps_ <= BPS);
         token = token_;
         minContribution = minContribution_;
         correctionWindow = correctionWindow_;
         appealWindow = appealWindow_;
+        depositBps = depositBps_;
         court = new JudgeCourt(
             token_,
             stakeFloor_,
@@ -299,7 +324,7 @@ contract CampaignEscrow is ReentrancyGuard, IConflictSource {
 
     // ------------------------------------------------------------ milestones
 
-    function submitEvidence(uint256 campaignId, string calldata evidence) external {
+    function submitEvidence(uint256 campaignId, string calldata evidence) external nonReentrant {
         Campaign storage c = _campaign(campaignId);
         if (msg.sender != c.creator) revert NotCreator();
         if (c.state != CampaignState.ACTIVE) revert WrongState();
@@ -314,21 +339,43 @@ contract CampaignEscrow is ReentrancyGuard, IConflictSource {
         m.submissions++;
         m.courts = 1;
         m.stage = CourtStage.FIRST;
-        m.appellant = address(0);
         m.evidenceHash = keccak256(bytes(evidence));
         m.caseId = _openCourt(campaignId, c.current, m, 0);
         _textBlocks[campaignId].push(uint64(block.number));
         emit EvidenceSubmitted(
             campaignId, c.current, m.submissions, m.caseId, m.evidenceHash, evidence
         );
+        if (m.submissions == 1) {
+            // Posted once per milestone; the correction rides on the same deposit.
+            uint256 deposit = m.budget * depositBps / BPS;
+            if (deposit > 0) {
+                m.deposit = deposit;
+                depositsHeld += deposit;
+                token.safeTransferFrom(msg.sender, address(this), deposit);
+                emit DepositPosted(campaignId, c.current, deposit);
+            }
+        }
     }
 
     /// @notice Contests a PASS before it pays out. Anyone may appeal, once per submission.
     ///         Five Judges who have not seen the case decide; three FAIL votes overturn the
-    ///         PASS. The appellant posts a bond: it comes back in full, with a reward taken
-    ///         from the overturned Judges, when the appeal succeeds; when it changes nothing
-    ///         the bond pays the appeal court and compensates the creator for the delay.
+    ///         PASS. The appeal needs a bond: it comes back in full, with a reward taken from
+    ///         the overturned Judges, when the appeal succeeds; when it changes nothing the
+    ///         bond pays the appeal court and compensates the creator for the delay.
+    ///         This pays whatever part of the bond is still missing.
     function appeal(uint256 campaignId) external nonReentrant {
+        _fundAppeal(campaignId, type(uint256).max);
+    }
+
+    /// @notice Pays part of the appeal bond, so that several people can carry an appeal
+    ///         together. Each share is at least one Judge fee. The appeal opens when the bond
+    ///         is complete; if the window closes first, every share is returned. Outcomes are
+    ///         shared in proportion to what each paid.
+    function fundAppeal(uint256 campaignId, uint256 amount) external nonReentrant {
+        _fundAppeal(campaignId, amount);
+    }
+
+    function _fundAppeal(uint256 campaignId, uint256 amount) private {
         Campaign storage c = _campaign(campaignId);
         if (c.state != CampaignState.ACTIVE) revert WrongState();
         uint256 index = c.current;
@@ -336,15 +383,43 @@ contract CampaignEscrow is ReentrancyGuard, IConflictSource {
         if (m.state != MilestoneState.APPEALABLE) revert WrongState();
         if (block.timestamp >= m.deadline) revert AppealClosed();
 
-        uint256 bond = appealBond(campaignId, index);
-        bondsHeld += bond;
-        m.appellant = msg.sender;
-        m.stage = CourtStage.APPEAL;
-        m.courts = 1;
-        m.state = MilestoneState.IN_REVIEW;
-        m.caseId = _openCourt(campaignId, index, m, m.caseId);
-        token.safeTransferFrom(msg.sender, address(this), bond);
-        emit Appealed(campaignId, index, msg.sender, bond, m.caseId);
+        uint256 missing = appealBond(campaignId, index) - m.appealRaised;
+        if (amount > missing) amount = missing;
+        if (amount < m.fee && amount != missing) revert ContributionTooSmall();
+        m.appealRaised += amount;
+        bondsHeld += amount;
+        _appealBackers[campaignId].push(msg.sender);
+        _appealAmounts[campaignId].push(amount);
+        emit AppealFunded(campaignId, index, msg.sender, amount, m.appealRaised);
+
+        if (amount == missing) {
+            m.stage = CourtStage.APPEAL;
+            m.courts = 1;
+            m.state = MilestoneState.IN_REVIEW;
+            m.caseId = _openCourt(campaignId, index, m, m.caseId);
+            emit Appealed(campaignId, index, msg.sender, m.appealRaised, m.caseId);
+        }
+        token.safeTransferFrom(msg.sender, address(this), amount);
+    }
+
+    /// Shares `total` among those who paid the appeal bond, in proportion to what each paid,
+    /// and empties the pot. Rounding dust goes to whoever paid last.
+    function _payAppealBackers(uint256 campaignId, Milestone storage m, uint256 total) private {
+        address[] storage backers = _appealBackers[campaignId];
+        uint256[] storage amounts = _appealAmounts[campaignId];
+        uint256 count = backers.length;
+        if (count == 0) return;
+        uint256 raised = m.appealRaised;
+        uint256 left = total;
+        for (uint256 i = 0; i + 1 < count; i++) {
+            uint256 share = total * amounts[i] / raised;
+            left -= share;
+            bondCredit[backers[i]] += share;
+        }
+        bondCredit[backers[count - 1]] += left;
+        delete _appealBackers[campaignId];
+        delete _appealAmounts[campaignId];
+        m.appealRaised = 0;
     }
 
     /// @notice The single permissionless step that moves a campaign past a deadline or applies
@@ -368,6 +443,8 @@ contract CampaignEscrow is ReentrancyGuard, IConflictSource {
         }
         if (m.state == MilestoneState.APPEALABLE) {
             if (block.timestamp < m.deadline) revert NothingToSettle();
+            // An appeal bond that was never completed goes back to those who paid into it.
+            _payAppealBackers(campaignId, m, m.appealRaised);
             _resolveHeld(m, 0);
             _applyRuling(campaignId, c, index, m, JudgeCourt.Outcome.PASS);
             return;
@@ -386,7 +463,7 @@ contract CampaignEscrow is ReentrancyGuard, IConflictSource {
             } else if (stage == CourtStage.APPEAL) {
                 // No appeal court could rule: the PASS stands and the bond goes back.
                 _resolveHeld(m, 0);
-                bondCredit[m.appellant] += appealBond(campaignId, index);
+                _payAppealBackers(campaignId, m, m.appealRaised);
                 emit AppealResolved(campaignId, index, outcome, false, 0, 0);
                 _applyRuling(campaignId, c, index, m, JudgeCourt.Outcome.PASS);
             } else {
@@ -441,7 +518,7 @@ contract CampaignEscrow is ReentrancyGuard, IConflictSource {
             uint256 compensation = DELAY_COMPENSATION_FEES * m.fee;
             bondsHeld -= feePaid;
             bondCredit[c.creator] += compensation;
-            bondCredit[m.appellant] += bond - feePaid - compensation;
+            _payAppealBackers(campaignId, m, bond - feePaid - compensation);
             emit AppealResolved(campaignId, index, outcome, false, 0, 0);
         } else {
             // Overturned. The Judges who voted PASS lose their stake: all of it against four
@@ -465,7 +542,7 @@ contract CampaignEscrow is ReentrancyGuard, IConflictSource {
                 c.judgePaid += feePaid - rest;
             }
             bondsHeld += reward;
-            bondCredit[m.appellant] += bond + reward;
+            _payAppealBackers(campaignId, m, bond + reward);
             emit AppealResolved(campaignId, index, outcome, true, slashed, reward);
         }
         _applyRuling(campaignId, c, index, m, outcome);
@@ -510,6 +587,7 @@ contract CampaignEscrow is ReentrancyGuard, IConflictSource {
         if (outcome == JudgeCourt.Outcome.PASS) {
             uint256 payout = m.budget - m.fees;
             m.state = MilestoneState.PAID;
+            _returnDeposit(campaignId, c, index, m);
             c.creatorCredited += payout;
             emit MilestonePassed(campaignId, index, payout);
             if (index + 1 == _milestones[campaignId].length) {
@@ -577,6 +655,15 @@ contract CampaignEscrow is ReentrancyGuard, IConflictSource {
         return who == _campaigns[campaignId].creator || contributionOf[campaignId][who] != 0;
     }
 
+    /// @notice Who has paid how much of the appeal bond of the current submission.
+    function appealBackers(uint256 campaignId)
+        external
+        view
+        returns (address[] memory backers, uint256[] memory amounts)
+    {
+        return (_appealBackers[campaignId], _appealAmounts[campaignId]);
+    }
+
     /// @notice What the open funding round still needs; zero when no round is open.
     function fundingGap(uint256 campaignId) external view returns (uint256) {
         Campaign storage c = _campaigns[campaignId];
@@ -628,10 +715,37 @@ contract CampaignEscrow is ReentrancyGuard, IConflictSource {
         }
     }
 
+    function _returnDeposit(
+        uint256 campaignId,
+        Campaign storage c,
+        uint256 index,
+        Milestone storage m
+    ) private {
+        uint256 deposit = m.deposit;
+        if (deposit == 0) return;
+        m.deposit = 0;
+        depositsHeld -= deposit;
+        bondsHeld += deposit;
+        bondCredit[c.creator] += deposit;
+        emit DepositSettled(campaignId, index, deposit, false);
+    }
+
     function _openRefunds(uint256 campaignId, Campaign storage c, EndReason reason) private {
         c.state = CampaignState.REFUNDING;
         c.endReason = reason;
         c.refundPool = c.raised - c.creatorCredited - c.judgePaid;
+        Milestone storage m = _milestones[campaignId][c.current];
+        if (reason == EndReason.PROTOCOL_FAIL) {
+            // No court could rule: nothing was held against the creator.
+            _returnDeposit(campaignId, c, c.current, m);
+        } else if (m.deposit > 0) {
+            // The milestone was refused, or the creator gave up after a FAIL: the deposit
+            // makes up for the Judge fees the backers paid, and for their wait.
+            depositsHeld -= m.deposit;
+            c.refundPool += m.deposit;
+            emit DepositSettled(campaignId, c.current, m.deposit, true);
+            m.deposit = 0;
+        }
         emit RefundsOpened(campaignId, reason, c.refundPool);
     }
 }

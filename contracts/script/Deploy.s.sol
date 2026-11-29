@@ -18,7 +18,7 @@ contract Deploy is Script {
         MockUSDC usdc = new MockUSDC();
         // Parameters of docs/SPEC.md section 3.
         CampaignEscrow escrow = new CampaignEscrow(
-            usdc, 1 * USDC, 3 days, 2 days, 20 * USDC, 500, 0, 1 days, 1 days, 1 days
+            usdc, 1 * USDC, 3 days, 2 days, 1000, 20 * USDC, 500, 0, 1 days, 1 days, 1 days
         );
         for (uint32 i = 0; i < 20; i++) {
             usdc.mint(vm.addr(vm.deriveKey(MNEMONIC, i)), 10_000 * USDC);

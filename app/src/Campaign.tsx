@@ -26,6 +26,10 @@ export function CampaignDetail({ ctx, campaign }: { ctx: Ctx; campaign: Campaign
   const isCreator = campaign.creator === me
   const missing = campaign.fundingGap
   const staged = campaign.roundWindow > 0n
+  const forfeitedDeposit =
+    campaign.state === CampaignState.REFUNDING
+      ? campaign.refundPool - (campaign.raised - campaign.creatorCredited - campaign.judgePaid)
+      : 0n
   const fundingOpen = campaign.state === CampaignState.FUNDING && snap.now < campaign.fundingDeadline
   const [amount, setAmount] = useState('')
   const owedToCreator = campaign.creatorCredited - campaign.creatorWithdrawn
@@ -129,6 +133,7 @@ export function CampaignDetail({ ctx, campaign }: { ctx: Ctx; campaign: Campaign
           <div className="callout red">
             <b>Campaign kết thúc và hoàn tiền.</b> Lý do: {END_REASONS[campaign.endReason]}. Quỹ hoàn:{' '}
             {usdc(campaign.refundPool)} {SYMBOL}
+            {forfeitedDeposit > 0n && ` (gồm ${usdc(forfeitedDeposit)} tiền đặt cọc của creator bị mất)`}
             {staged && ' (chia cho người đã góp vào vòng của milestone đang dở; tiền các vòng trước đã trả cho milestone đã nghiệm thu)'}.
             {campaign.myRoundContribution > 0n && (
               <div className="row">
@@ -175,7 +180,7 @@ export function CampaignDetail({ ctx, campaign }: { ctx: Ctx; campaign: Campaign
               disabled={busy}
               onClick={() => run(() => send(me, { to: 'escrow', fn: 'withdrawBond' }), 'Tiền cược đã về ví.')}
             >
-              Rút {usdc(snap.me.bondCredit)} {SYMBOL} tiền cược kháng cáo được trả lại
+              Rút {usdc(snap.me.bondCredit)} {SYMBOL} được trả lại (tiền cược kháng cáo, tiền đặt cọc của creator)
             </button>
           </div>
         )}
@@ -242,6 +247,7 @@ function MilestoneCard({ ctx, campaign, index }: { ctx: Ctx; campaign: Campaign;
       <p className="muted">
         Ngân sách {usdc(milestone.budget)} {SYMBOL}
         {milestone.fees > 0n && <> · phí Judge đã phát sinh {usdc(milestone.fees)}</>}
+        {milestone.deposit > 0n && <> · creator đang đặt cọc {usdc(milestone.deposit)}</>}
         {awaiting && <> · hạn nộp: {timeLeft(snap.now, milestone.deadline)}</>}
       </p>
       <Criteria items={info?.criteria ?? []} />
@@ -270,19 +276,45 @@ function AppealBox({ ctx, campaign, index }: { ctx: Ctx; campaign: Campaign; ind
   const { snap, me, busy, run } = ctx
   const milestone = campaign.milestones[index]
   const bond = 8n * milestone.fee
+  const missing = bond - milestone.appealRaised
   const open = snap.now < milestone.deadline
+  const [share, setShare] = useState('')
+  const shareValue = (() => {
+    try {
+      return parseUsdc(share)
+    } catch {
+      return 0n
+    }
+  })()
+  const shareOk = shareValue >= milestone.fee && shareValue < missing
   const appeal = () =>
     run(async () => {
-      await ensureAllowance(me, 'escrow', bond)
+      await ensureAllowance(me, 'escrow', missing)
       await send(me, { to: 'escrow', fn: 'appeal', args: [campaign.id] })
     }, 'Đã kháng cáo. Năm Judge chưa từng xét vụ này sẽ xét lại đúng bằng chứng này.')
+  const fund = () =>
+    run(async () => {
+      await ensureAllowance(me, 'escrow', shareValue)
+      await send(me, { to: 'escrow', fn: 'fundAppeal', args: [campaign.id, shareValue] })
+      setShare('')
+    }, 'Đã góp vào tiền cược kháng cáo. Kháng cáo mở khi đủ tiền cược.')
 
   return (
     <div className="callout amber">
       <b>Tòa phán PASS.</b>{' '}
       {open ? `Hạn kháng cáo: ${timeLeft(snap.now, milestone.deadline)}. ` : 'Đã hết hạn kháng cáo. '}
-      Ai cũng được kháng cáo, một lần cho mỗi lần nộp. Người kháng cáo đặt cược {usdc(bond)} {SYMBOL}. Năm Judge
-      mới xét lại; cần 3 phiếu FAIL để lật phán quyết.
+      Ai cũng được kháng cáo, một lần cho mỗi lần nộp. Kháng cáo cần tiền cược {usdc(bond)} {SYMBOL}; nhiều người
+      có thể cùng góp, mỗi phần ít nhất {usdc(milestone.fee)} {SYMBOL}, và chia kết quả theo tỉ lệ đã góp. Năm
+      Judge mới xét lại; cần 3 phiếu FAIL để lật phán quyết.
+      {milestone.appealRaised > 0n && (
+        <>
+          {' '}
+          <b>
+            Đã có {usdc(milestone.appealRaised)} trên {usdc(bond)} {SYMBOL} tiền cược.
+          </b>{' '}
+          Hết hạn mà chưa đủ thì mọi phần góp được trả lại.
+        </>
+      )}
       <ul>
         <li>
           Lật được: nhận lại đủ tiền cược, cộng một nửa số tiền cọc bị phạt của các Judge đã bỏ phiếu PASS.
@@ -295,7 +327,16 @@ function AppealBox({ ctx, campaign, index }: { ctx: Ctx; campaign: Campaign; ind
       {open && (
         <div className="row">
           <button disabled={busy} onClick={appeal}>
-            Kháng cáo (cược {usdc(bond)} {SYMBOL})
+            {milestone.appealRaised > 0n ? 'Góp nốt và mở kháng cáo' : 'Kháng cáo'} (cược {usdc(missing)} {SYMBOL})
+          </button>
+          <input
+            inputMode="decimal"
+            placeholder={`Hoặc góp một phần (từ ${usdc(milestone.fee)} ${SYMBOL})`}
+            value={share}
+            onChange={(e) => setShare(e.target.value)}
+          />
+          <button disabled={busy || !shareOk} onClick={fund}>
+            Góp một phần
           </button>
         </div>
       )}
@@ -454,7 +495,9 @@ export function CaseBox({ ctx, c }: { ctx: Ctx; c: Case }) {
 }
 
 function EvidenceForm({ ctx, campaign }: { ctx: Ctx; campaign: Campaign }) {
-  const { me, busy, run } = ctx
+  const { snap, me, busy, run } = ctx
+  const milestone = campaign.milestones[campaign.current]
+  const deposit = milestone.submissions === 0 ? (milestone.budget * snap.depositBps) / 10000n : 0n
   const [note, setNote] = useState('')
   const [items, setItems] = useState<EvidenceItem[]>([{ type: 'URL', url: '', ref: '' }])
   const update = (index: number, patch: Partial<EvidenceItem>) =>
@@ -464,6 +507,7 @@ function EvidenceForm({ ctx, campaign }: { ctx: Ctx; campaign: Campaign }) {
   const submit = () =>
     run(async () => {
       const evidence = JSON.stringify({ version: 1, note: note.trim(), items: filled })
+      if (deposit > 0n) await ensureAllowance(me, 'escrow', deposit)
       await send(me, { to: 'escrow', fn: 'submitEvidence', args: [campaign.id, evidence] })
     }, 'Đã nộp bằng chứng. Vụ xét đã mở, chờ bốc tòa.')
 
@@ -474,6 +518,13 @@ function EvidenceForm({ ctx, campaign }: { ctx: Ctx; campaign: Campaign }) {
         Bằng chứng là công khai và không sửa được sau khi nộp. Hãy đưa đường dẫn mà Judge mở được để đối chiếu với
         từng tiêu chí.
       </p>
+      {deposit > 0n && (
+        <p className="callout amber">
+          Nộp bằng chứng lần đầu cho milestone này kèm tiền đặt cọc {usdc(deposit)} {SYMBOL} (
+          {Number(snap.depositBps) / 100}% ngân sách). Bạn nhận lại đủ khi milestone được nghiệm thu. Nếu milestone
+          kết thúc với phán quyết FAIL, tiền đặt cọc được chia cho người đã góp. Lần nộp lại không cần đặt thêm.
+        </p>
+      )}
       <textarea placeholder="Ghi chú cho Judge" value={note} onChange={(e) => setNote(e.target.value)} />
       {items.map((item, index) => (
         <div key={index} className="row">

@@ -331,7 +331,7 @@ contract InvariantTest is Test {
     function setUp() public {
         usdc = new MockUSDC();
         escrow = new CampaignEscrow(
-            usdc, USDC, 3 days, 1 days, 20 * USDC + 1, 500, 0, 1 days, 1 days, 1 days
+            usdc, USDC, 3 days, 1 days, 1000, 20 * USDC + 1, 500, 0, 1 days, 1 days, 1 days
         );
         court = escrow.court();
         handler = new Handler(usdc, escrow);
@@ -344,13 +344,16 @@ contract InvariantTest is Test {
         uint256 count = escrow.campaignCount();
         for (uint256 id = 1; id <= count; id++) {
             CampaignEscrow.Campaign memory c = escrow.getCampaign(id);
-            owed += c.raised - c.creatorWithdrawn - c.judgePaid - c.refunded;
+            uint256 forfeited;
             assertLe(c.creatorWithdrawn, c.creatorCredited);
             assertLe(c.raised, c.goal);
             if (c.state == CampaignEscrow.CampaignState.REFUNDING) {
                 assertLe(c.refunded, c.refundPool);
-                assertEq(c.refundPool, c.raised - c.creatorCredited - c.judgePaid);
+                // A forfeited creator deposit joins the pool: at most 10% of one milestone.
+                forfeited = c.refundPool - (c.raised - c.creatorCredited - c.judgePaid);
+                assertLe(forfeited, escrow.getMilestones(id)[c.current].budget / 10);
             }
+            owed += c.raised + forfeited - c.creatorWithdrawn - c.judgePaid - c.refunded;
         }
         uint256 credits;
         uint256 actors = handler.actorCount();
@@ -358,7 +361,7 @@ contract InvariantTest is Test {
             credits += escrow.bondCredit(handler.actors(i));
         }
         assertLe(credits, escrow.bondsHeld());
-        assertEq(usdc.balanceOf(address(escrow)), owed + escrow.bondsHeld());
+        assertEq(usdc.balanceOf(address(escrow)), owed + escrow.bondsHeld() + escrow.depositsHeld());
     }
 
     /// Rule 19: the creator is credited only for PAID milestones, never above their budgets,

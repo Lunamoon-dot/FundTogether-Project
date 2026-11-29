@@ -25,6 +25,7 @@ contract DeployPublic is Script {
             vm.envUint("FT_MIN_CONTRIBUTION"),
             uint64(vm.envUint("FT_CORRECTION_WINDOW")),
             uint64(vm.envUint("FT_APPEAL_WINDOW")),
+            vm.envUint("FT_DEPOSIT_BPS"),
             vm.envUint("FT_STAKE_FLOOR"),
             vm.envUint("FT_STAKE_RATE_BPS"),
             uint64(vm.envUint("FT_STAKE_MATURITY")),

@@ -27,7 +27,10 @@ export type Milestone = {
   budget: bigint
   fee: bigint
   stage: number
-  appellant: Address
+  /** Paid so far towards the appeal bond of the current submission. */
+  appealRaised: bigint
+  /** The creator's deposit while it is held. */
+  deposit: bigint
   firstCaseId: bigint
   extensionCaseId: bigint
   submitWindow: bigint
@@ -110,6 +113,8 @@ export type Snapshot = {
   stakeRateBps: bigint
   stakeMaturity: bigint
   appealWindow: bigint
+  /** Creator deposit with the first evidence of a milestone, as a share of its budget. */
+  depositBps: bigint
   minContribution: bigint
   me: {
     address: Address
@@ -167,7 +172,7 @@ function courtLogsAt(blockNumber: bigint): Promise<any[]> {
 }
 
 export async function loadSnapshot(me: Address): Promise<Snapshot> {
-  const [block, campaignCount, caseCount, judgeCount, stakeFloor, stakeRateBps, stakeMaturity, minContribution, appealWindow] =
+  const [block, campaignCount, caseCount, judgeCount, stakeFloor, stakeRateBps, stakeMaturity, minContribution, appealWindow, depositBps] =
     await Promise.all([
     publicClient.getBlock(),
     read(escrow, 'campaignCount'),
@@ -178,6 +183,7 @@ export async function loadSnapshot(me: Address): Promise<Snapshot> {
     read(court, 'stakeMaturity'),
     read(escrow, 'minContribution'),
     read(escrow, 'appealWindow'),
+    read(escrow, 'depositBps'),
   ])
 
   const campaigns = await Promise.all(
@@ -277,6 +283,7 @@ export async function loadSnapshot(me: Address): Promise<Snapshot> {
     stakeRateBps,
     stakeMaturity,
     appealWindow: BigInt(appealWindow),
+    depositBps,
     minContribution,
     me: { address: me, token: token as bigint, stake, stakedSince: BigInt(stakedSince), locked, seatedCase, courtBalance, bondCredit },
   }
