@@ -76,6 +76,8 @@ const LABELS = [
   'Judge 3',
   'Judge 4',
   'Judge 5',
+  'Judge 6',
+  'Judge 7',
 ]
 
 export const demoAccounts = isLocal
@@ -218,6 +220,9 @@ const ERRORS: Record<string, string> = {
   SubmissionClosed: 'Đã quá hạn nộp bằng chứng.',
   NothingToSettle: 'Chưa có gì để chốt: chưa tới hạn, hoặc tòa chưa xong.',
   NothingToClaim: 'Không có khoản nào để nhận.',
+  AppealClosed: 'Đã hết hạn kháng cáo.',
+  NoStanding: 'Chỉ creator được kháng cáo phán quyết FAIL, và chỉ backer được kháng cáo phán quyết PASS.',
+  InvalidReason: 'Cần ghi lý do cho phiếu của bạn (tối đa 2.048 byte).',
   ZeroAmount: 'Số tiền phải lớn hơn 0.',
   StakeLocked: 'Bạn đang giữ một ghế nên tiền cọc đang bị khóa.',
   InsufficientStake: 'Số rút lớn hơn tiền cọc bạn đang có.',

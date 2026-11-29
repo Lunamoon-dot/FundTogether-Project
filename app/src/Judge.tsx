@@ -115,6 +115,7 @@ function Seat({ ctx, c }: { ctx: Ctx; c: Case }) {
   const committed = BigInt(c.commitments[mySeat]) !== 0n
   const revealed = c.votes[mySeat] !== Vote.NONE
   const revealOpen = c.commits === 3 || snap.now >= c.commitDeadline
+  const [reason, setReason] = useState('')
   const hashVote = (vote: number, salt: `0x${string}`) =>
     publicClient.readContract({
       address: addresses.court,
@@ -135,7 +136,7 @@ function Seat({ ctx, c }: { ctx: Ctx; c: Case }) {
       const salt = await voteSalt(c.id, me)
       for (const vote of [Vote.PASS, Vote.FAIL]) {
         if ((await hashVote(vote, salt)) === c.commitments[mySeat]) {
-          await send(me, { to: 'court', fn: 'reveal', args: [c.id, vote, salt] })
+          await send(me, { to: 'court', fn: 'reveal', args: [c.id, vote, salt, reason.trim()] })
           return
         }
       }
@@ -147,7 +148,8 @@ function Seat({ ctx, c }: { ctx: Ctx; c: Case }) {
       <h2>Vụ xét của bạn</h2>
       <p>
         <a href={`#c/${campaign.id}`}>{campaign.terms.title}</a> · milestone {index + 1}
-        {info && `: ${info.title}`} · phí {usdc(c.fee)} {SYMBOL} nếu tòa ra được phán quyết
+        {info && `: ${info.title}`}
+        {c.isAppeal && ' · tòa kháng cáo'} · phí {usdc(c.fee)} {SYMBOL} nếu tòa ra được phán quyết
       </p>
       <p>Mở từng đường dẫn trong bằng chứng và đối chiếu với từng tiêu chí. PASS khi mọi tiêu chí đều đạt.</p>
       <Criteria items={info?.criteria ?? []} />
@@ -175,12 +177,23 @@ function Seat({ ctx, c }: { ctx: Ctx; c: Case }) {
         <p className="muted">Bạn đã commit. Reveal mở khi cả ba Judge đã commit hoặc khi hết hạn commit.</p>
       )}
       {committed && !revealed && revealOpen && snap.now < c.revealDeadline && (
-        <div className="row">
-          <button className="primary" disabled={busy} onClick={reveal}>
-            Reveal phiếu của tôi
-          </button>
-          <span className="muted">Hạn reveal: {timeLeft(snap.now, c.revealDeadline)}</span>
-        </div>
+        <>
+          <label>
+            Lý do cho phiếu của bạn (công khai, ghi theo từng tiêu chí)
+            <textarea
+              rows={3}
+              value={reason}
+              onChange={(e) => setReason(e.target.value)}
+              placeholder="Ví dụ: Tiêu chí 1 đạt (tag v1.0.0 có trên repo). Tiêu chí 2 không đạt: CI của tag báo đỏ."
+            />
+          </label>
+          <div className="row">
+            <button className="primary" disabled={busy || !reason.trim()} onClick={reveal}>
+              Reveal phiếu của tôi
+            </button>
+            <span className="muted">Hạn reveal: {timeLeft(snap.now, c.revealDeadline)}</span>
+          </div>
+        </>
       )}
       {revealed && <p className="muted">Bạn đã reveal. Chờ vụ xét được chốt ở trang campaign.</p>}
     </section>

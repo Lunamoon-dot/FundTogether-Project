@@ -11,7 +11,7 @@ milestone, sau khi một tòa 3 Judge chọn ngẫu nhiên bỏ phiếu PASS cho
 
 | Giai đoạn | Nội dung | Trạng thái |
 | --- | --- | --- |
-| G0 | SPEC (hiện là v1.1) và nhật ký quyết định | Xong |
+| G0 | SPEC (hiện là v1.2) và nhật ký quyết định | Xong |
 | G1 | Hai hợp đồng lõi, test theo từng luật, invariant test | Xong |
 | G2 | Giao diện web đọc thẳng từ chain, một lệnh khởi động | Xong (chưa bấm thử từng nút trong trình duyệt) |
 | G3 | Mô hình giải tích, mô phỏng, đo gas | Xong: [`research/FINDINGS.md`](research/FINDINGS.md) |
@@ -24,6 +24,7 @@ milestone, sau khi một tòa 3 Judge chọn ngẫu nhiên bỏ phiếu PASS cho
 | P1 | Ví thật trong giao diện, script triển khai lên Arc testnet, đọc dữ liệu không cần quét chain | Mã xong; chưa triển khai, chưa thử với ví thật |
 | P2 | Lập tòa bằng vé, không tính trước hay lái được (SPEC v1.1) | Xong ở hợp đồng và giao diện; chưa thử trên Arc |
 | P3 | Mức cọc Judge theo giá trị milestone (SPEC v1.1) | Xong |
+| P3b | Phí Judge theo % milestone, lý do công khai của Judge, kháng cáo có đặt cược lên tòa thứ hai (SPEC v1.2) | Xong trên chain local |
 | P4 | Giao diện cho người dùng thật: chỉ dẫn từng bước, điện thoại, trang hướng dẫn | Chưa làm |
 | P5 | Thử với cộng đồng trên testnet (cũng là G4) | Chưa bắt đầu |
 | P6 | Kiểm toán độc lập, rà soát pháp lý | Cần bên ngoài |

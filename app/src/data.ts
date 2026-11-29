@@ -4,7 +4,7 @@ import { formatUnits, parseUnits, type Address, type Hex } from 'viem'
 import { abis, addresses, publicClient } from './chain'
 
 export const CampaignState = { FUNDING: 1, ACTIVE: 2, COMPLETED: 3, REFUNDING: 4 } as const
-export const MilestoneState = { AWAITING: 0, IN_REVIEW: 1, PAID: 2 } as const
+export const MilestoneState = { AWAITING: 0, IN_REVIEW: 1, PAID: 2, APPEALABLE: 3 } as const
 /** Derived from the contract's OPEN/CLOSED and the clock: claiming seats, voting, closed. */
 export const CaseState = { DRAWING: 1, SEATED: 2, CLOSED: 3 } as const
 export const Vote = { NONE: 0, PASS: 1, FAIL: 2 } as const
@@ -23,6 +23,10 @@ export type Submission = { milestoneId: number; submission: number; caseId: bigi
 
 export type Milestone = {
   budget: bigint
+  fee: bigint
+  onAppeal: boolean
+  ruling: number
+  appellant: Address
   submitWindow: bigint
   deadline: bigint
   state: number
@@ -40,7 +44,7 @@ export type Campaign = {
   fundingDeadline: bigint
   current: number
   goal: bigint
-  judgeFee: bigint
+  feeBps: bigint
   raised: bigint
   creatorCredited: bigint
   creatorWithdrawn: bigint
@@ -66,6 +70,10 @@ export type Case = {
   openedAt: bigint
   /** This account's ticket, once the seed is fixed; lower is better. */
   myTicket: bigint | null
+  /** Public reasons given at reveal, by seat; empty until that seat reveals. */
+  reasons: string[]
+  /** True for the court that hears an appeal (and its re-formed replacement). */
+  isAppeal: boolean
   state: number
   outcome: number
   drawDeadline: bigint
@@ -85,6 +93,7 @@ export type Snapshot = {
   stakeFloor: bigint
   stakeRateBps: bigint
   stakeMaturity: bigint
+  appealWindow: bigint
   minContribution: bigint
   me: {
     address: Address
@@ -93,6 +102,7 @@ export type Snapshot = {
     stakedSince: bigint
     seatedCase: bigint
     courtBalance: bigint
+    bondCredit: bigint
   }
 }
 
@@ -127,8 +137,19 @@ function escrowLogsAt(blockNumber: bigint): Promise<any[]> {
   return logs
 }
 
+const courtLogCache = new Map<bigint, Promise<any[]>>()
+function courtLogsAt(blockNumber: bigint): Promise<any[]> {
+  let logs = courtLogCache.get(blockNumber)
+  if (!logs) {
+    logs = publicClient.getContractEvents({ ...court, fromBlock: blockNumber, toBlock: blockNumber })
+    logs.catch(() => courtLogCache.delete(blockNumber))
+    courtLogCache.set(blockNumber, logs)
+  }
+  return logs
+}
+
 export async function loadSnapshot(me: Address): Promise<Snapshot> {
-  const [block, campaignCount, caseCount, judgeCount, stakeFloor, stakeRateBps, stakeMaturity, minContribution] =
+  const [block, campaignCount, caseCount, judgeCount, stakeFloor, stakeRateBps, stakeMaturity, minContribution, appealWindow] =
     await Promise.all([
     publicClient.getBlock(),
     read(escrow, 'campaignCount'),
@@ -138,6 +159,7 @@ export async function loadSnapshot(me: Address): Promise<Snapshot> {
     read(court, 'stakeRateBps'),
     read(court, 'stakeMaturity'),
     read(escrow, 'minContribution'),
+    read(escrow, 'appealWindow'),
   ])
 
   const campaigns = await Promise.all(
@@ -182,15 +204,40 @@ export async function loadSnapshot(me: Address): Promise<Snapshot> {
       const state = raw.state === 2 ? CaseState.CLOSED : seated ? CaseState.SEATED : CaseState.DRAWING
       const claimable = raw.state === 1 && block.timestamp < raw.drawDeadline && raw.seed !== ZERO_SEED
       const myTicket = claimable ? ((await read(court, 'ticketOf', [id, me])) as bigint) : null
-      return { id, ...raw, tickets: [...raw.tickets], judges: [...raw.judges], state, myTicket }
+      const reasons = await Promise.all(
+        (raw.revealBlocks as bigint[]).map(async (blockNumber, seat) => {
+          if (blockNumber === 0n) return ''
+          const logs = await courtLogsAt(blockNumber)
+          const log = logs.find(
+            (l: any) => l.eventName === 'VoteRevealed' && l.args.caseId === id && l.args.judge === raw.judges[seat],
+          )
+          return (log?.args.reason as string) ?? ''
+        }),
+      )
+      return {
+        id,
+        ...raw,
+        tickets: [...raw.tickets],
+        judges: [...raw.judges],
+        state,
+        myTicket,
+        reasons,
+        isAppeal: false,
+      }
     }),
   )
-  const [token, stake, stakedSince, seatedCase, courtBalance] = await Promise.all([
+  // A court that follows a void one inherits its level; one that follows a ruling hears the appeal.
+  for (const c of cases) {
+    const previous = cases.find((x) => x.id === c.excludedCaseId)
+    if (previous) c.isAppeal = previous.outcome === Outcome.VOID ? previous.isAppeal : true
+  }
+  const [token, stake, stakedSince, seatedCase, courtBalance, bondCredit] = await Promise.all([
     publicClient.readContract({ address: addresses.token, abi: abis.token, functionName: 'balanceOf', args: [me] }),
     read(court, 'stakeOf', [me]),
     read(court, 'stakedSince', [me]),
     read(court, 'seatedCase', [me]),
     read(court, 'balanceOf', [me]),
+    read(escrow, 'bondCredit', [me]),
   ])
 
   return {
@@ -201,8 +248,9 @@ export async function loadSnapshot(me: Address): Promise<Snapshot> {
     stakeFloor,
     stakeRateBps,
     stakeMaturity,
+    appealWindow: BigInt(appealWindow),
     minContribution,
-    me: { address: me, token: token as bigint, stake, stakedSince: BigInt(stakedSince), seatedCase, courtBalance },
+    me: { address: me, token: token as bigint, stake, stakedSince: BigInt(stakedSince), seatedCase, courtBalance, bondCredit },
   }
 }
 
@@ -268,6 +316,7 @@ export function canSettle(campaign: Campaign, cases: Case[], now: bigint): boole
   if (campaign.state !== CampaignState.ACTIVE) return false
   const milestone = campaign.milestones[campaign.current]
   if (milestone.state === MilestoneState.AWAITING) return now >= milestone.deadline
+  if (milestone.state === MilestoneState.APPEALABLE) return now >= milestone.deadline
   const current = cases.find((c) => c.id === milestone.caseId)
   if (!current) return false
   if (current.state === CaseState.DRAWING) return now >= current.drawDeadline // fewer than three seats: void
@@ -289,8 +338,12 @@ export function claimBlocker(snap: Snapshot, c: Case, campaign: Campaign | undef
   if (campaign && (campaign.creator === me.address || campaign.myContribution > 0n)) {
     return 'Bạn là creator hoặc backer của campaign này.'
   }
-  const previous = snap.cases.find((x) => x.id === c.excludedCaseId)
-  if (previous?.judges.slice(0, previous.seats).includes(me.address)) return 'Bạn đã ngồi tòa trước của vụ này.'
+  for (let id = c.excludedCaseId; id !== 0n; ) {
+    const previous = snap.cases.find((x) => x.id === id)
+    if (!previous) break
+    if (previous.judges.slice(0, previous.seats).includes(me.address)) return 'Bạn đã ngồi một tòa trước của vụ này.'
+    id = previous.excludedCaseId
+  }
   if (c.myTicket !== null && c.seats === 3 && c.myTicket >= c.tickets.reduce((a, b) => (a > b ? a : b))) {
     return 'Vé của bạn không tốt hơn ba vé đang giữ ghế.'
   }

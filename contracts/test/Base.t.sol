@@ -12,7 +12,12 @@ abstract contract Base is Test {
     /// Stake locked per seat on a case about the first milestone: 5% of its 600 USDC budget.
     uint256 internal constant BOND = 30 * USDC;
     uint256 internal constant STAKE = 100 * USDC;
-    uint256 internal constant FEE = 5 * USDC;
+    /// Judge fee rate of the fixture campaign: 1% of each milestone budget.
+    uint256 internal constant RATE = 100;
+    /// Fee per Judge on the first (600 USDC) and second (400 USDC) milestone.
+    uint256 internal constant FEE = 6 * USDC;
+    uint256 internal constant FEE2 = 4 * USDC;
+    uint256 internal constant APPEAL_BOND = 3 * FEE;
     uint64 internal constant DAY = 1 days;
 
     MockUSDC internal usdc;
@@ -27,7 +32,9 @@ abstract contract Base is Test {
     function setUp() public virtual {
         usdc = new MockUSDC();
         // Stake: floor 20 USDC, 5% of the milestone budget, mature after one day.
-        escrow = new CampaignEscrow(usdc, 1 * USDC, 3 * DAY, 20 * USDC, 500, DAY, DAY, DAY, DAY);
+        escrow = new CampaignEscrow(
+            usdc, 1 * USDC, 3 * DAY, 2 * DAY, 20 * USDC, 500, DAY, DAY, DAY, DAY
+        );
         court = escrow.court();
         _fundAccount(creator);
         _fundAccount(alice);
@@ -50,7 +57,7 @@ abstract contract Base is Test {
         vm.stopPrank();
     }
 
-    /// Two milestones of 600 and 400 USDC, goal 1,000, fee 5 per Judge, 7 days to submit.
+    /// Two milestones of 600 and 400 USDC, goal 1,000, Judge fee 1%, 7 days to submit.
     function _create() internal returns (uint256 id) {
         uint256[] memory budgets = new uint256[](2);
         budgets[0] = 600 * USDC;
@@ -60,7 +67,7 @@ abstract contract Base is Test {
         windows[1] = 7 * DAY;
         vm.prank(creator);
         id = escrow.createCampaign(
-            1000 * USDC, uint64(block.timestamp) + 30 * DAY, FEE, budgets, windows, "{terms}"
+            1000 * USDC, uint64(block.timestamp) + 30 * DAY, RATE, budgets, windows, "{terms}"
         );
     }
 
@@ -108,7 +115,7 @@ abstract contract Base is Test {
 
     function _reveal(uint256 caseId, address judge, JudgeCourt.Vote vote) internal {
         vm.prank(judge);
-        court.reveal(caseId, vote, _salt(judge));
+        court.reveal(caseId, vote, _salt(judge), "reason");
     }
 
     /// Seats a court and plays it out. A seat given Vote.NONE neither commits nor reveals.
@@ -153,6 +160,22 @@ abstract contract Base is Test {
 
     function _nobody() internal pure returns (JudgeCourt.Vote[3] memory) {
         return _votes(JudgeCourt.Vote.NONE, JudgeCourt.Vote.NONE, JudgeCourt.Vote.NONE);
+    }
+
+    function _milestone(uint256 id) internal view returns (CampaignEscrow.Milestone memory) {
+        return escrow.getMilestones(id)[escrow.getCampaign(id).current];
+    }
+
+    /// Settles, and when that leaves a ruling open to appeal, lets the appeal period run out
+    /// unused and settles again.
+    function _settle(uint256 id) internal {
+        escrow.settle(id);
+        CampaignEscrow.Campaign memory c = escrow.getCampaign(id);
+        if (c.state != CampaignEscrow.CampaignState.ACTIVE) return;
+        CampaignEscrow.Milestone memory m = escrow.getMilestones(id)[c.current];
+        if (m.state != CampaignEscrow.MilestoneState.APPEALABLE) return;
+        vm.warp(m.deadline);
+        escrow.settle(id);
     }
 
     function _state(uint256 id) internal view returns (CampaignEscrow.CampaignState) {

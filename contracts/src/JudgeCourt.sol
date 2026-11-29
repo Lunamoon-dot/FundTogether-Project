@@ -62,9 +62,11 @@ contract JudgeCourt is ReentrancyGuard {
         uint256[3] tickets;
         bytes32[3] commitments;
         Vote[3] votes;
+        uint64[3] revealBlocks; // where each seat's reasons were logged
     }
 
     uint256 public constant COURT_SIZE = 3;
+    uint256 public constant MAX_REASON_BYTES = 2048;
     /// EIP-2935 block-hash history. Where it exists a seed can be fixed for about 8,000 blocks
     /// after the case opened; elsewhere only for the 256 blocks the EVM itself remembers.
     address internal constant HISTORY = 0x0000F90827F1C53a10cb7A02335B175320002935;
@@ -106,7 +108,7 @@ contract JudgeCourt is ReentrancyGuard {
     event SeatClaimed(uint256 indexed caseId, address indexed judge, uint256 ticket);
     event SeatLost(uint256 indexed caseId, address indexed judge);
     event VoteCommitted(uint256 indexed caseId, address indexed judge);
-    event VoteRevealed(uint256 indexed caseId, address indexed judge, Vote vote);
+    event VoteRevealed(uint256 indexed caseId, address indexed judge, Vote vote, string reason);
     event StakeForfeited(uint256 indexed caseId, address indexed judge, uint256 amount);
     event CaseClosed(uint256 indexed caseId, Outcome outcome, uint256 feePaid);
     event Withdrawn(address indexed account, uint256 amount);
@@ -133,6 +135,7 @@ contract JudgeCourt is ReentrancyGuard {
     error AlreadyRevealed();
     error NothingCommitted();
     error InvalidVote();
+    error InvalidReason();
     error CommitmentMismatch();
     error NotReadyToClose();
     error NothingToWithdraw();
@@ -261,8 +264,10 @@ contract JudgeCourt is ReentrancyGuard {
         if (seatedCase[msg.sender] != 0) revert AlreadySeated();
         if (stakeOf[msg.sender] < c.requiredStake) revert StakeTooLow();
         if (uint256(stakedSince[msg.sender]) + stakeMaturity > c.openedAt) revert StakeTooRecent();
-        if (c.excludedCaseId != 0 && _seatOf(_cases[c.excludedCaseId], msg.sender) < 3) {
-            revert Conflicted();
+        // Every earlier court on the same evidence: a void court before this one, and the
+        // court under appeal.
+        for (uint256 id = c.excludedCaseId; id != 0; id = _cases[id].excludedCaseId) {
+            if (_seatOf(_cases[id], msg.sender) < 3) revert Conflicted();
         }
         if (IConflictSource(escrow).isConflicted(c.campaignId, msg.sender)) revert Conflicted();
 
@@ -297,7 +302,8 @@ contract JudgeCourt is ReentrancyGuard {
         emit VoteCommitted(caseId, msg.sender);
     }
 
-    function reveal(uint256 caseId, Vote vote, bytes32 salt) external {
+    /// @param reason The Judge's public reasoning, criterion by criterion. Logged, not stored.
+    function reveal(uint256 caseId, Vote vote, bytes32 salt, string calldata reason) external {
         Case storage c = _cases[caseId];
         if (!isSeated(caseId)) revert CourtNotSeated();
         uint256 seat = _seatOf(c, msg.sender);
@@ -307,18 +313,26 @@ contract JudgeCourt is ReentrancyGuard {
         if (c.commitments[seat] == bytes32(0)) revert NothingCommitted();
         if (c.votes[seat] != Vote.NONE) revert AlreadyRevealed();
         if (vote == Vote.NONE) revert InvalidVote();
+        if (bytes(reason).length == 0 || bytes(reason).length > MAX_REASON_BYTES) {
+            revert InvalidReason();
+        }
         if (hashVote(caseId, msg.sender, vote, salt) != c.commitments[seat]) {
             revert CommitmentMismatch();
         }
         c.votes[seat] = vote;
+        c.revealBlocks[seat] = uint64(block.number);
         c.reveals++;
-        emit VoteRevealed(caseId, msg.sender, vote);
+        emit VoteRevealed(caseId, msg.sender, vote, reason);
     }
 
     /// @notice Closes a case and settles its Judges. Only the escrow calls this, from `settle`,
     ///         so a ruling and its effect on the campaign always happen in one transaction.
     ///         Pulls `feePaid` from the escrow.
-    function close(uint256 caseId) external nonReentrant returns (Outcome outcome, uint256 feePaid) {
+    function close(uint256 caseId)
+        external
+        nonReentrant
+        returns (Outcome outcome, uint256 feePaid)
+    {
         if (msg.sender != escrow) revert NotEscrow();
         if (!canClose(caseId)) revert NotReadyToClose();
         Case storage c = _cases[caseId];
@@ -375,8 +389,8 @@ contract JudgeCourt is ReentrancyGuard {
     /// @notice True once the claim period is over with all three seats taken.
     function isSeated(uint256 caseId) public view returns (bool) {
         Case storage c = _cases[caseId];
-        return c.state == CaseState.OPEN && c.seats == COURT_SIZE
-            && block.timestamp >= c.drawDeadline;
+        return
+            c.state == CaseState.OPEN && c.seats == COURT_SIZE && block.timestamp >= c.drawDeadline;
     }
 
     function canClose(uint256 caseId) public view returns (bool) {

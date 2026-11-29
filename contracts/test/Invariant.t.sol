@@ -69,10 +69,10 @@ contract Handler is Test {
         return 0;
     }
 
-    function create(uint256 actorSeed, uint256 count, uint256 budget, uint256 fee) external {
+    function create(uint256 actorSeed, uint256 count, uint256 budget, uint256 feeBps) external {
         count = bound(count, 1, 3);
-        fee = bound(fee, 0, 3 * USDC);
-        budget = bound(budget, 6 * fee + 1, 500 * USDC);
+        feeBps = bound(feeBps, 10, 800);
+        budget = bound(budget, 20 * USDC, 500 * USDC);
         uint256[] memory budgets = new uint256[](count);
         uint64[] memory windows = new uint64[](count);
         for (uint256 i = 0; i < count; i++) {
@@ -81,10 +81,12 @@ contract Handler is Test {
         }
         uint256 goal = budget * count + count * (count - 1) / 2;
         vm.prank(_actor(actorSeed));
-        escrow.createCampaign(goal, uint64(block.timestamp) + 5 days, fee, budgets, windows, "t");
+        escrow.createCampaign(goal, uint64(block.timestamp) + 5 days, feeBps, budgets, windows, "t");
     }
 
-    function contribute(uint256 actorSeed, uint256 campaignSeed, uint256 amount, bool fill) external {
+    function contribute(uint256 actorSeed, uint256 campaignSeed, uint256 amount, bool fill)
+        external
+    {
         uint256 id = _campaignId(campaignSeed);
         if (id == 0) return;
         CampaignEscrow.Campaign memory c = escrow.getCampaign(id);
@@ -111,7 +113,9 @@ contract Handler is Test {
         uint256 count = court.caseCount();
         for (uint256 caseId = 1; caseId <= count; caseId++) {
             JudgeCourt.Case memory c = court.getCase(caseId);
-            if (c.state != JudgeCourt.CaseState.OPEN || block.timestamp >= c.drawDeadline) continue;
+            if (c.state != JudgeCourt.CaseState.OPEN || block.timestamp >= c.drawDeadline) {
+                continue;
+            }
             for (uint256 i = 4; i < actors.length; i++) {
                 vm.prank(actors[i]);
                 try court.claimSeat(caseId) { } catch { }
@@ -147,12 +151,79 @@ contract Handler is Test {
         _committed[caseId][judge] = vote;
     }
 
+    /// Moves one campaign up to six stages forward, the way cooperative participants would: fund
+    /// it, submit evidence, seat the court, or play the seated court out (each seat votes
+    /// PASS, FAIL or stays away), apply the ruling and, half of the time, appeal it. Random
+    /// single steps alone rarely add up to a ruling, let alone to an appeal court that rules.
+    function advance(uint256 campaignSeed, uint256 votes, uint256 stages) external {
+        uint256 id = _campaignId(campaignSeed);
+        if (id == 0) return;
+        stages = bound(stages, 1, 6);
+        for (uint256 i = 0; i < stages; i++) {
+            _advance(id, uint256(keccak256(abi.encode(votes, i))));
+        }
+    }
+
+    function _advance(uint256 id, uint256 votes) internal {
+        CampaignEscrow.Campaign memory c = escrow.getCampaign(id);
+        if (c.state == CampaignEscrow.CampaignState.FUNDING) {
+            vm.prank(_actor(votes));
+            escrow.contribute(id, c.goal - c.raised);
+            return;
+        }
+        if (c.state != CampaignEscrow.CampaignState.ACTIVE) return;
+        CampaignEscrow.Milestone memory m = escrow.getMilestones(id)[c.current];
+        if (m.state == CampaignEscrow.MilestoneState.AWAITING) {
+            vm.prank(c.creator);
+            escrow.submitEvidence(id, "e");
+            _seatOpenCases(1);
+        } else if (m.state == CampaignEscrow.MilestoneState.APPEALABLE) {
+            if (_tryAppeal(id)) _seatOpenCases(1);
+        } else if (!court.isSeated(m.caseId)) {
+            _seatOpenCases(1);
+            vm.warp(court.getCase(m.caseId).drawDeadline);
+        } else {
+            _playCourt(m.caseId, votes);
+            try escrow.settle(id) {
+                if (votes % 2 == 0 && _tryAppeal(id)) _seatOpenCases(1);
+            } catch { }
+        }
+    }
+
+    function _playCourt(uint256 caseId, uint256 votes) internal {
+        JudgeCourt.Case memory c = court.getCase(caseId);
+        if (block.timestamp < c.commitDeadline) {
+            for (uint256 seat = 0; seat < 3; seat++) {
+                uint256 choice = (votes >> (2 * seat)) % 4; // 0 stays away; 1, 2 PASS; 3 FAIL
+                address judge = c.judges[seat];
+                if (choice == 0 || c.commitments[seat] != bytes32(0)) continue;
+                JudgeCourt.Vote vote = choice == 3 ? JudgeCourt.Vote.FAIL : JudgeCourt.Vote.PASS;
+                bytes32 commitment = court.hashVote(caseId, judge, vote, bytes32(caseId));
+                vm.prank(judge);
+                court.commit(caseId, commitment);
+                _committed[caseId][judge] = vote;
+            }
+            vm.warp(c.commitDeadline);
+        }
+        c = court.getCase(caseId);
+        if (block.timestamp < c.revealDeadline) {
+            for (uint256 seat = 0; seat < 3; seat++) {
+                if (c.commitments[seat] == bytes32(0) || c.votes[seat] != JudgeCourt.Vote.NONE) {
+                    continue;
+                }
+                vm.prank(c.judges[seat]);
+                court.reveal(caseId, _committed[caseId][c.judges[seat]], bytes32(caseId), "r");
+            }
+            vm.warp(c.revealDeadline);
+        }
+    }
+
     function reveal(uint256 caseSeed, uint256 seat) external {
         uint256 caseId = _caseIn(caseSeed, true);
         if (caseId == 0) return;
         address judge = court.getCase(caseId).judges[seat % 3];
         vm.prank(judge);
-        court.reveal(caseId, _committed[caseId][judge], bytes32(caseId));
+        court.reveal(caseId, _committed[caseId][judge], bytes32(caseId), "r");
     }
 
     function warp(uint256 secs) external {
@@ -164,9 +235,41 @@ contract Handler is Test {
         for (uint256 i = 0; i < count; i++) {
             uint256 id = 1 + (campaignSeed + i) % count;
             try escrow.settle(id) {
+                if (campaignSeed % 3 == 0) _tryAppeal(id);
                 _seatOpenCases(campaignSeed);
                 return;
             } catch { }
+        }
+    }
+
+    /// Whoever has standing appeals: the creator against a FAIL, a backer against a PASS.
+    function _tryAppeal(uint256 id) internal returns (bool) {
+        for (uint256 i = 0; i < actors.length; i++) {
+            vm.prank(actors[i]);
+            try escrow.appeal(id) {
+                return true;
+            } catch { }
+        }
+        return false;
+    }
+
+    function appeal(uint256 campaignSeed, uint256 entropy) external {
+        uint256 count = escrow.campaignCount();
+        for (uint256 i = 0; i < count; i++) {
+            if (_tryAppeal(1 + (campaignSeed + i) % count)) {
+                _seatOpenCases(entropy);
+                return;
+            }
+        }
+    }
+
+    function withdrawBond(uint256 actorSeed) external {
+        for (uint256 i = 0; i < actors.length; i++) {
+            address actor = actors[(actorSeed + i) % actors.length];
+            if (escrow.bondCredit(actor) == 0) continue;
+            vm.prank(actor);
+            escrow.withdrawBond();
+            return;
         }
     }
 
@@ -212,7 +315,9 @@ contract InvariantTest is Test {
 
     function setUp() public {
         usdc = new MockUSDC();
-        escrow = new CampaignEscrow(usdc, USDC, 3 days, 20 * USDC + 1, 500, 0, 1 days, 1 days, 1 days);
+        escrow = new CampaignEscrow(
+            usdc, USDC, 3 days, 1 days, 20 * USDC + 1, 500, 0, 1 days, 1 days, 1 days
+        );
         court = escrow.court();
         handler = new Handler(usdc, escrow);
         targetContract(address(handler));
@@ -232,7 +337,13 @@ contract InvariantTest is Test {
                 assertEq(c.refundPool, c.raised - c.creatorCredited - c.judgePaid);
             }
         }
-        assertEq(usdc.balanceOf(address(escrow)), owed);
+        uint256 credits;
+        uint256 actors = handler.actorCount();
+        for (uint256 i = 0; i < actors; i++) {
+            credits += escrow.bondCredit(handler.actors(i));
+        }
+        assertLe(credits, escrow.bondsHeld());
+        assertEq(usdc.balanceOf(address(escrow)), owed + escrow.bondsHeld());
     }
 
     /// Rule 19: the creator is credited only for PAID milestones, never above their budgets,
@@ -247,7 +358,8 @@ contract InvariantTest is Test {
             uint256 allFees;
             for (uint256 i = 0; i < ms.length; i++) {
                 allFees += ms[i].fees;
-                assertLe(ms[i].fees, 6 * c.judgeFee);
+                assertLe(ms[i].fees, 12 * ms[i].fee);
+                assertLt(ms[i].fees, ms[i].budget);
                 if (ms[i].state == CampaignEscrow.MilestoneState.PAID) {
                     paidBudgets += ms[i].budget;
                     paidFees += ms[i].fees;
@@ -265,7 +377,8 @@ contract InvariantTest is Test {
     /// and a held seat is always backed by the stake its case requires.
     function invariant_courtConservation() public view {
         assertEq(
-            usdc.balanceOf(address(court)), court.stakesHeld() + court.totalBalances() + court.sunk()
+            usdc.balanceOf(address(court)),
+            court.stakesHeld() + court.totalBalances() + court.sunk()
         );
         uint256 stakes;
         uint256 stakers;

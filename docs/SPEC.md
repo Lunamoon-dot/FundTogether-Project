@@ -1,4 +1,4 @@
-# FundTogether — SPEC v1.1
+# FundTogether — SPEC v1.2
 
 Tài liệu chuẩn duy nhất. Mã lệch với tài liệu này là lỗi của một trong hai và phải sửa ngay.
 Mọi thay đổi luật là một phiên bản mới (v1.1, …) và có một dòng trong `DECISIONS.md`.
@@ -21,12 +21,12 @@ họ nhận là bảo đảm rằng tiền chỉ được chi khi kết quả đ
 
 | Thành phần | Trách nhiệm |
 | --- | --- |
-| `CampaignEscrow` | Điều khoản campaign, đóng góp, milestone, chi cho creator, hoàn tiền. Giữ toàn bộ tiền của backer. |
-| `JudgeCourt` | Tiền cọc của Judge, lập tòa bằng vé, commit–reveal, phán quyết, phí và phạt Judge. Do `CampaignEscrow` tạo ra trong constructor; chỉ escrow mở và chốt được vụ xét. |
+| `CampaignEscrow` | Điều khoản campaign, đóng góp, milestone, kháng cáo, chi cho creator, hoàn tiền. Giữ toàn bộ tiền của backer và tiền cược kháng cáo. |
+| `JudgeCourt` | Tiền cọc của Judge, lập tòa bằng vé, commit–reveal, lý do của Judge, phán quyết, phí và phạt Judge. Do `CampaignEscrow` tạo ra trong constructor; chỉ escrow mở và chốt được vụ xét. |
 | `MockUSDC` | Token thử nghiệm, ai cũng mint được. |
 | Giao diện web | Đọc trạng thái và event thẳng từ chain, gửi giao dịch bằng ví. |
 
-v1.0 không có server, database hay indexer. Mô tả campaign và bằng chứng là chuỗi JSON đi kèm
+Hệ thống không có server, database hay indexer. Mô tả campaign và bằng chứng là chuỗi JSON đi kèm
 giao dịch: hợp đồng phát chuỗi đó trong event và chỉ lưu `keccak256` của nó.
 
 ## 3. Tham số
@@ -37,6 +37,7 @@ giao dịch: hợp đồng phát chuỗi đó trong event và chỉ lưu `keccak
 | --- | --- | --- |
 | `minContribution` | Mức góp tối thiểu | 1 USDC |
 | `correctionWindow` | Thời gian nộp lại sau khi bị FAIL | 3 ngày |
+| `appealWindow` | Thời gian được kháng cáo sau phán quyết của tòa đầu | 2 ngày |
 | `stakeFloor` | Mức cọc tối thiểu cho một ghế | 20 USDC |
 | `stakeRateBps` | Tỉ lệ ngân sách milestone mà mỗi ghế phải cọc | 500 (5%) |
 | `stakeMaturity` | Thời gian tiền cọc phải nằm yên trước khi vụ xét mở | 0 ở local, 1 ngày trên Arc testnet |
@@ -44,15 +45,16 @@ giao dịch: hợp đồng phát chuỗi đó trong event và chỉ lưu `keccak
 | `commitWindow` | Thời gian commit sau hạn nhận ghế | 1 ngày |
 | `revealWindow` | Thời gian reveal sau hạn commit | 1 ngày |
 
-Hằng số: tối đa 8 milestone; chuỗi JSON tối đa 8.192 byte.
+Hằng số: tối đa 8 milestone; chuỗi JSON tối đa 8.192 byte; lý do của Judge tối đa 2.048 byte.
 
 ## 4. Luật
 
 ### 4.1 Campaign và gọi vốn
 
-1. `createCampaign` đóng băng: goal `G`, hạn gọi vốn, phí `f` cho mỗi Judge, danh sách milestone
-   (ngân sách `b_i`, thời hạn nộp `w_i`) và chuỗi mô tả (gồm tiêu chí nghiệm thu của từng
-   milestone). Điều kiện: 1–8 milestone, `Σ b_i = G`, và `b_i > 6f` với mọi `i`.
+1. `createCampaign` đóng băng: goal `G`, hạn gọi vốn, tỉ lệ phí Judge `r` (phần vạn), danh sách
+   milestone (ngân sách `b_i`, thời hạn nộp `w_i`) và chuỗi mô tả (gồm tiêu chí nghiệm thu của
+   từng milestone). Phí cho mỗi Judge ở milestone `i` là `f_i = ⌊b_i × r / 10.000⌋`. Điều kiện:
+   1–8 milestone, `Σ b_i = G`, `f_i > 0` và `b_i > 12 f_i` với mọi `i`.
 2. `contribute` chỉ nhận khi còn hạn, không vượt `G`, và mỗi lần góp ít nhất `minContribution`
    (hoặc đúng phần còn thiếu nếu phần đó nhỏ hơn).
 3. Đủ `G`: campaign chuyển sang `ACTIVE`, milestone 0 bắt đầu tính hạn nộp. Không ai được trả gì.
@@ -62,13 +64,14 @@ Hằng số: tối đa 8 milestone; chuỗi JSON tối đa 8.192 byte.
 
 5. Creator gọi `submitEvidence` với chuỗi bằng chứng trước hạn nộp. Hợp đồng mở một vụ xét.
    Quá hạn mà chưa nộp: `REFUNDING` (lý do `SUBMISSION_MISSED`).
-6. Phán quyết PASS: creator được ghi có `b_i` trừ tổng phí Judge đã phát sinh ở milestone đó,
-   và milestone kế tiếp bắt đầu. Milestone cuối PASS: campaign `COMPLETED`.
-7. Phán quyết FAIL lần đầu: creator được nộp lại đúng một lần trong `correctionWindow`; bản nộp
-   lại do một tòa mới xét. Không đổi được tiêu chí hay ngân sách. FAIL lần hai: `REFUNDING`
-   (lý do `VERDICT_FAIL`).
-8. Tòa vô hiệu: lập lại đúng một lần cho cùng bản nộp, loại các Judge của tòa trước. Vô hiệu
-   lần hai: `REFUNDING` (lý do `PROTOCOL_FAIL`). Kết cục này không nói gì về chất lượng công việc.
+6. Phán quyết chung cuộc PASS: creator được ghi có `b_i` trừ tổng phí Judge đã tính vào
+   milestone đó, và milestone kế tiếp bắt đầu. Milestone cuối PASS: campaign `COMPLETED`.
+7. Phán quyết chung cuộc FAIL lần đầu: creator được nộp lại đúng một lần trong
+   `correctionWindow`; bản nộp lại được xét từ đầu (tòa mới, quyền kháng cáo mới). Không đổi
+   được tiêu chí hay ngân sách. FAIL chung cuộc lần hai: `REFUNDING` (lý do `VERDICT_FAIL`).
+8. Tòa đầu vô hiệu: lập lại đúng một lần cho cùng bản nộp, loại Judge của mọi tòa trước đó
+   trên cùng bản nộp. Vô hiệu lần hai: `REFUNDING` (lý do `PROTOCOL_FAIL`). Kết cục này không
+   nói gì về chất lượng công việc. Tòa kháng cáo vô hiệu: xem luật 27.
 
 ### 4.3 Tòa
 
@@ -95,10 +98,13 @@ Hằng số: tối đa 8 milestone; chuỗi JSON tối đa 8.192 byte.
 12. Reveal mở khi cả ba đã commit hoặc khi hết hạn commit, và đóng khi hết `revealWindow`.
 13. Chốt vụ xét khi cả ba đã reveal hoặc khi hết hạn reveal. Có ít nhất hai phiếu reveal trùng
     nhau: đó là phán quyết. Ngược lại: tòa vô hiệu.
+    - **13a. Lý do công khai.** Mỗi lần reveal phải kèm một chuỗi lý do không rỗng. Hợp đồng
+      phát chuỗi đó trong event và ghi lại số block để đọc lại, không lưu nội dung. Lý do
+      không bị ràng buộc từ lúc commit: Judge reveal sau đọc được lý do của người reveal trước.
 
 ### 4.4 Tiền của Judge
 
-14. Tòa có phán quyết: mỗi Judge đã reveal nhận `f`, bất kể phiếu của họ là PASS hay FAIL và
+14. Tòa có phán quyết: mỗi Judge đã reveal nhận `f_i`, bất kể phiếu của họ là PASS hay FAIL và
     bất kể thuộc đa số hay thiểu số. Tòa vô hiệu: không ai nhận phí.
 15. Judge đã có ghế trong tòa mà không reveal (kể cả không commit) mất phần cọc của vụ đó
     (theo 9a), trong mọi trường hợp. Số
@@ -106,18 +112,38 @@ Hằng số: tối đa 8 milestone; chuỗi JSON tối đa 8.192 byte.
     reveal, bị khóa vĩnh viễn trong `JudgeCourt`.
 16. Judge đã reveal giữ nguyên tiền cọc và được tự do nhận ghế khác.
 
-### 4.5 Hoàn tiền và sổ sách
+### 4.5 Kháng cáo
+
+22. Phán quyết của tòa đầu là tạm thời. Nó thành chung cuộc khi hết `appealWindow` mà không ai
+    kháng cáo, và chỉ khi đó mới áp dụng luật 6 và 7. Phí của tòa đầu được trả ngay khi tòa
+    ra phán quyết.
+23. Người có quyền kháng cáo là bên chịu thiệt bởi phán quyết: creator với phán quyết FAIL, bất
+    kỳ backer nào của campaign với phán quyết PASS. Mỗi bản nộp chỉ được kháng cáo một lần.
+    Creator có thể bỏ quyền kháng cáo một phán quyết FAIL bằng cách tự gọi `settle` trước hạn.
+24. Người kháng cáo đặt cược `3 f_i`, đúng bằng phí tối đa của tòa kháng cáo. Không có bỏ phiếu
+    theo số tiền đã góp: góp nhiều hay chia tiền ra nhiều ví không cho thêm quyền gì.
+25. Tòa kháng cáo xét lại đúng bản nộp và tiêu chí đó, lập theo luật 9–13, và loại Judge của mọi
+    tòa trước đó trên cùng bản nộp. Phán quyết của nó là chung cuộc.
+26. Tiền cược:
+    - tòa kháng cáo phán khác tòa đầu: tiền cược trả lại đủ, phí tòa kháng cáo tính vào milestone;
+    - tòa kháng cáo phán giống tòa đầu: phí tòa kháng cáo trả từ tiền cược, phần còn thừa (khi có
+      Judge không reveal) trả lại. Backer và creator không mất gì thêm.
+27. Tòa kháng cáo vô hiệu được lập lại một lần. Vô hiệu lần hai: phán quyết của tòa đầu thành
+    chung cuộc và tiền cược trả lại đủ.
+
+### 4.6 Hoàn tiền và sổ sách
 
 17. Khi vào `REFUNDING`, quỹ hoàn được chốt: `refundPool = raised − đã ghi có cho creator − phí
     Judge đã trả`. Mỗi backer tự nhận `đóng góp × refundPool / raised`, đúng một lần. Milestone
     đã trả không bị đảo ngược.
 18. Mọi khoản chi là pull: creator, Judge và backer tự rút. Mọi số tiền là số nguyên.
 19. Bất biến, đúng sau mọi giao dịch:
-    - số dư token của escrow `= Σ (raised − creator đã rút − phí Judge đã trả − đã hoàn)`;
-    - số dư token của tòa `= tiền cọc của Judge trong pool và đang ngồi tòa + số dư chờ rút + phần bị khóa`;
-    - creator chỉ được ghi có sau phán quyết PASS, và không quá `b_i` cho mỗi milestone.
+    - số dư token của escrow `= Σ (raised − creator đã rút − phí Judge đã trả − đã hoàn) + tiền cược kháng cáo đang giữ`;
+    - số dư token của tòa `= tổng tiền cọc của Judge + số dư chờ rút + phần bị khóa`;
+    - creator chỉ được ghi có sau phán quyết chung cuộc PASS, và không quá `b_i` cho mỗi milestone;
+    - phí tính vào một milestone không quá `12 f_i`, luôn nhỏ hơn `b_i`.
 
-### 4.6 Quyền hạn và lối ra
+### 4.7 Quyền hạn và lối ra
 
 20. Không admin, không nâng cấp, không quyền riêng cho bất kỳ địa chỉ nào ngoài vai trò trong luật.
 21. Mọi trạng thái đều có lối ra theo hạn chót, và mọi bước chuyển theo hạn chót đều ai gọi
@@ -131,9 +157,12 @@ Campaign:   FUNDING ──đủ goal──▶ ACTIVE ──milestone cuối PASS
                │                    │
                └──hết hạn──▶ REFUNDING ◀──SUBMISSION_MISSED / VERDICT_FAIL / PROTOCOL_FAIL
 
-Milestone:  AWAITING ──submitEvidence──▶ IN_REVIEW ──PASS──▶ PAID
-               ▲                            │ │
-               └────── FAIL lần đầu ────────┘ └─ vô hiệu lần đầu: mở vụ xét mới, vẫn IN_REVIEW
+Milestone:  AWAITING ──submitEvidence──▶ IN_REVIEW ──tòa đầu phán──▶ APPEALABLE
+               ▲                           ▲  │                          │
+               │        kháng cáo: tòa mới ┘  └ vô hiệu lần đầu:        hết hạn, hoặc tòa
+               │                                lập lại, vẫn IN_REVIEW   kháng cáo phán
+               └────────── chung cuộc FAIL lần đầu ◀──────────────────────┤
+                                                    chung cuộc PASS ──▶ PAID
 
 Vụ xét:     nhận ghế ──hết hạn, đủ 3 ghế──▶ bỏ phiếu ──settle──▶ CLOSED (PASS | FAIL | VOID)
                └──hết hạn, thiếu ghế──settle──▶ CLOSED (VOID)
@@ -176,7 +205,7 @@ Bằng chứng:
 }
 ```
 
-Bằng chứng là công khai. v1.0 không hỗ trợ bằng chứng riêng tư.
+Bằng chứng là công khai. Hệ thống không hỗ trợ bằng chứng riêng tư.
 
 ## 7. Giới hạn đã biết
 
@@ -198,6 +227,16 @@ Bằng chứng là công khai. v1.0 không hỗ trợ bằng chứng riêng tư.
 - Hash chứng minh chuỗi bằng chứng không đổi; không chứng minh nội dung đúng, và không bảo đảm
   đường dẫn trong đó còn sống.
 - Ba Judge thông đồng không reveal thì cả ba mất cọc nhưng tòa vô hiệu; hai lần như vậy làm
-  campaign hoàn tiền. Tấn công này tốn `6 × judgeBond`.
+  campaign hoàn tiền. Tấn công này tốn sáu lần mức cọc của vụ đó.
 - Khi milestone kết thúc bằng FAIL, phí của các tòa đã xét trừ vào phần hoàn cho backer.
-- Không có kháng cáo. Đây là đối tượng nghiên cứu, không phải thiếu sót (xem `RESEARCH.md`).
+- **Kháng cáo chỉ có ích khi bên thua tự biết mình đúng hay sai.** Tiền cược `3 f_i` nhằm làm
+  cho người biết mình sai không kháng cáo; mức đó có đủ hay không thì chưa đo (G3, phát hiện 3).
+- **Hai tòa xem cùng một bằng chứng.** Nếu bằng chứng gây hiểu lầm thì tòa kháng cáo có thể sai
+  theo đúng cách tòa đầu đã sai (G3, phát hiện 4).
+- **Kháng cáo làm chậm.** Mỗi phán quyết chờ thêm `appealWindow`; một backer góp rất ít có thể
+  kháng cáo mọi phán quyết PASS, mỗi lần trả `3 f_i` và làm creator chậm thêm một vòng tòa. Mỗi
+  bản nộp chỉ bị làm chậm như vậy một lần.
+- **Không ai kháng cáo thay backer.** Nếu mọi backer đều là ví của creator thì một phán quyết
+  PASS sai không bị ai phản đối; khi đó cũng không có tiền của người ngoài bị mất.
+- Judge của tòa đầu không bị phạt khi phán quyết của họ bị tòa kháng cáo đảo ngược: không phân
+  biệt được sai trung thực với sai cố ý.

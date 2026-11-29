@@ -80,7 +80,7 @@ export function CampaignDetail({ ctx, campaign }: { ctx: Ctx; campaign: Campaign
           </div>
           <div>
             <b>{usdc(campaign.judgePaid)}</b>
-            <span>phí Judge ({usdc(campaign.judgeFee)} mỗi Judge)</span>
+            <span>phí Judge ({Number(campaign.feeBps) / 100}% milestone mỗi Judge)</span>
           </div>
           <div>
             <b>{usdc(campaign.myContribution)}</b>
@@ -154,6 +154,17 @@ export function CampaignDetail({ ctx, campaign }: { ctx: Ctx; campaign: Campaign
           </div>
         )}
 
+        {snap.me.bondCredit > 0n && (
+          <div className="row">
+            <button
+              disabled={busy}
+              onClick={() => run(() => send(me, { to: 'escrow', fn: 'withdrawBond' }), 'Tiền cược đã về ví.')}
+            >
+              Rút {usdc(snap.me.bondCredit)} {SYMBOL} tiền cược kháng cáo được trả lại
+            </button>
+          </div>
+        )}
+
         {canSettle(campaign, snap.cases, snap.now) && (
           <div className="callout amber">
             Đã tới lúc chốt bước tiếp theo (hết hạn, hoặc tòa đã xong). Ai cũng bấm được.
@@ -193,7 +204,9 @@ function MilestoneCard({ ctx, campaign, index }: { ctx: Ctx; campaign: Campaign;
       : !isCurrent
         ? [campaign.state === CampaignState.REFUNDING ? 'Đã dừng' : 'Chưa tới lượt', 'gray']
         : milestone.state === MilestoneState.IN_REVIEW
-          ? ['Tòa đang xét', 'amber']
+          ? [milestone.onAppeal ? 'Tòa kháng cáo đang xét' : 'Tòa đang xét', 'amber']
+          : milestone.state === MilestoneState.APPEALABLE
+            ? [`Tòa phán ${milestone.ruling === Outcome.PASS ? 'PASS' : 'FAIL'} — trong hạn kháng cáo`, 'amber']
           : [milestone.submissions === 0 ? 'Chờ nộp bằng chứng' : 'Bị FAIL — chờ nộp lại', 'blue']
 
   return (
@@ -220,10 +233,62 @@ function MilestoneCard({ ctx, campaign, index }: { ctx: Ctx; campaign: Campaign;
       {cases.map((c) => (
         <CaseBox key={String(c.id)} ctx={ctx} c={c} />
       ))}
+      {isCurrent && milestone.state === MilestoneState.APPEALABLE && (
+        <AppealBox ctx={ctx} campaign={campaign} index={index} />
+      )}
       {awaiting && campaign.creator === me && snap.now < milestone.deadline && (
         <EvidenceForm ctx={ctx} campaign={campaign} />
       )}
     </section>
+  )
+}
+
+/** A ruling that can still be appealed: who may appeal, what it costs, what happens otherwise. */
+function AppealBox({ ctx, campaign, index }: { ctx: Ctx; campaign: Campaign; index: number }) {
+  const { snap, me, busy, run } = ctx
+  const milestone = campaign.milestones[index]
+  const failed = milestone.ruling === Outcome.FAIL
+  const bond = 3n * milestone.fee
+  const open = snap.now < milestone.deadline
+  const isCreator = campaign.creator === me
+  const standing = failed ? isCreator : campaign.myContribution > 0n
+  const appeal = () =>
+    run(async () => {
+      await ensureAllowance(me, 'escrow', bond)
+      await send(me, { to: 'escrow', fn: 'appeal', args: [campaign.id] })
+    }, 'Đã kháng cáo. Một tòa mới gồm ba Judge khác sẽ xét lại đúng bằng chứng này.')
+
+  return (
+    <div className="callout amber">
+      <b>Tòa phán {failed ? 'FAIL' : 'PASS'}.</b>{' '}
+      {open ? `Hạn kháng cáo: ${timeLeft(snap.now, milestone.deadline)}. ` : 'Đã hết hạn kháng cáo. '}
+      {failed
+        ? 'Chỉ creator được kháng cáo phán quyết FAIL.'
+        : 'Backer nào của campaign cũng được kháng cáo phán quyết PASS.'}{' '}
+      Người kháng cáo đặt cược {usdc(bond)} {SYMBOL} (phí của tòa kháng cáo). Tòa kháng cáo phán khác đi thì được
+      trả lại đủ; phán giống tòa đầu thì tiền cược dùng để trả tòa đó.
+      {open && (
+        <div className="row">
+          <button disabled={busy || !standing} onClick={appeal}>
+            Kháng cáo (cược {usdc(bond)} {SYMBOL})
+          </button>
+          {failed && isCreator && (
+            <button
+              className="primary"
+              disabled={busy}
+              onClick={() =>
+                run(
+                  () => send(me, { to: 'escrow', fn: 'settle', args: [campaign.id] }),
+                  milestone.submissions === 1 ? 'Đã chấp nhận phán quyết. Bạn có thể nộp lại.' : 'Đã chấp nhận phán quyết.',
+                )
+              }
+            >
+              Chấp nhận phán quyết{milestone.submissions === 1 ? ' và nộp lại' : ''}
+            </button>
+          )}
+        </div>
+      )}
+    </div>
   )
 }
 
@@ -286,8 +351,14 @@ export function CaseBox({ ctx, c }: { ctx: Ctx; c: Case }) {
     <div className="case">
       <div className="titlerow">
         <h4>
-          Tòa #{String(c.id)}
-          {c.excludedCaseId > 0n && <span className="muted"> · lập lại sau tòa #{String(c.excludedCaseId)}</span>}
+          {c.isAppeal ? 'Tòa kháng cáo' : 'Tòa'} #{String(c.id)}
+          {c.excludedCaseId > 0n && (
+            <span className="muted">
+              {' '}
+              · {snap.cases.find((x) => x.id === c.excludedCaseId)?.outcome === Outcome.VOID ? 'lập lại sau' : 'xét lại phán quyết của'} tòa #
+              {String(c.excludedCaseId)}
+            </span>
+          )}
           <span className="muted"> · cọc mỗi ghế {usdc(c.requiredStake)} {SYMBOL}</span>
         </h4>
         <span className={`badge ${tone}`}>{headline}</span>
@@ -314,6 +385,7 @@ export function CaseBox({ ctx, c }: { ctx: Ctx; c: Case }) {
               <li key={judge}>
                 <b>{labelOf(judge)}</b>
                 {judge === me && ' (bạn)'} — {text}
+                {c.reasons[seat] && <div className="reason">“{c.reasons[seat]}”</div>}
               </li>
             )
           })}

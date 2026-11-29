@@ -17,7 +17,7 @@ const contracts = {
 }
 const transport = http(deployment.rpcUrl)
 const client = createPublicClient({ chain: foundry, transport })
-const accounts = Array.from({ length: 10 }, (_, addressIndex) =>
+const accounts = Array.from({ length: 12 }, (_, addressIndex) =>
   mnemonicToAccount('test test test test test test test test test test test junk', { addressIndex }),
 )
 const [, CREATOR, BACKER_A, BACKER_B, BACKER_C] = [0, 1, 2, 3, 4]
@@ -44,7 +44,7 @@ async function warp(seconds) {
   await client.request({ method: 'evm_mine', params: [] })
 }
 
-async function create(from, title, summary, category, links, milestones, fee = 5n * USDC) {
+async function create(from, title, summary, category, links, milestones, feeBps = 100n) {
   const now = (await client.getBlock()).timestamp
   const terms = JSON.stringify({
     version: 1,
@@ -58,7 +58,7 @@ async function create(from, title, summary, category, links, milestones, fee = 5
   await tx(from, 'escrow', 'createCampaign', [
     budgets.reduce((a, b) => a + b, 0n),
     now + BigInt(14 * DAY),
-    fee,
+    feeBps,
     budgets,
     milestones.map(() => BigInt(14 * DAY)),
     terms,
@@ -85,7 +85,7 @@ async function currentCase(id) {
 /** Every Judge claims a seat; the three lowest tickets keep theirs. Returns once the claim
  *  period is over and the court is seated. */
 async function draw(caseId) {
-  for (let judge = 5; judge <= 9; judge++) {
+  for (let judge = 5; judge <= 11; judge++) {
     try {
       await tx(judge, 'court', 'claimSeat', [caseId])
     } catch {
@@ -100,7 +100,10 @@ async function draw(caseId) {
   return seated.judges
 }
 
-/** Seats a court, has every Judge commit and reveal the given votes, then settles. */
+const REASONS = { [PASS]: 'Đã mở từng đường dẫn; mọi tiêu chí đều đạt.', [FAIL]: 'Có tiêu chí chưa đạt theo bằng chứng đã nộp.' }
+
+/** Seats a court, has every Judge commit and reveal the given votes, then settles: the
+ *  ruling is now open to appeal (or, for an appeal court, final). */
 async function rule(id, caseId, votes) {
   const judges = await draw(caseId)
   const salts = judges.map((judge) => keccak256(toHex(`${caseId}:${judge}`)))
@@ -108,8 +111,26 @@ async function rule(id, caseId, votes) {
     const commitment = await read('court', 'hashVote', [caseId, judges[i], votes[i], salts[i]])
     await tx(judges[i], 'court', 'commit', [caseId, commitment])
   }
-  for (let i = 0; i < 3; i++) await tx(judges[i], 'court', 'reveal', [caseId, votes[i], salts[i]])
+  for (let i = 0; i < 3; i++) {
+    await tx(judges[i], 'court', 'reveal', [caseId, votes[i], salts[i], REASONS[votes[i]]])
+  }
   await tx(0, 'escrow', 'settle', [id])
+}
+
+/** Lets the appeal period run out unused and applies the ruling. */
+async function finalize(id) {
+  const campaign = await read('escrow', 'getCampaign', [id])
+  const milestone = (await read('escrow', 'getMilestones', [id]))[campaign.current]
+  const now = (await client.getBlock()).timestamp
+  if (milestone.deadline > now) await warp(Number(milestone.deadline - now))
+  await tx(0, 'escrow', 'settle', [id])
+}
+
+/** Appeals the ruling on the current milestone and returns the appeal court's case. */
+async function appeal(from, id) {
+  await tx(from, 'token', 'approve', [deployment.escrow, maxUint256])
+  await tx(from, 'escrow', 'appeal', [id])
+  return currentCase(id)
 }
 
 const deployed = await client.getCode({ address: deployment.escrow }).catch(() => null)
@@ -135,9 +156,14 @@ const icons = await create(CREATOR, 'Bộ icon mã nguồn mở cho ứng dụng
   [{ title: 'Phát hành 120 icon', budget: 300n, criteria: ['Repo công khai có đúng 120 tệp SVG', 'Tệp LICENSE là MIT', 'Có trang xem trước mọi icon'] }])
 await contribute(BACKER_C, icons, 300n)
 await rule(icons, await submit(icons, 'Bản phát hành đầu.', [{ type: 'URL', url: 'https://example.org/icons/v1' }]), [FAIL, FAIL, PASS])
+await finalize(icons)
 await rule(icons, await submit(icons, 'Đã bổ sung trang xem trước.', [{ type: 'URL', url: 'https://example.org/icons/v1.1' }]), [FAIL, PASS, FAIL])
+// The creator appeals the second FAIL; the appeal court agrees with the first, so the
+// creator's bond pays for it.
+await rule(icons, await appeal(CREATOR, icons), [FAIL, FAIL, FAIL])
 let campaign = await read('escrow', 'getCampaign', [icons])
-expect(campaign.state === 4 && campaign.refundPool === 270n * USDC, 'two FAIL rulings refund 300 minus six fees')
+expect(campaign.state === 4 && campaign.refundPool === 282n * USDC, 'two FAIL rulings refund 300 minus six fees')
+expect((await read('escrow', 'bondCredit', [accounts[CREATOR].address])) === 0n, 'a lost appeal costs its bond')
 
 // --- C: still raising money -------------------------------------------------------------
 const docs = await create(BACKER_B, 'Bản dịch tiếng Việt tài liệu Solidity', 'Dịch và duy trì bản tiếng Việt của tài liệu chính thức.', 'CONTENT',
@@ -161,9 +187,10 @@ await rule(lib, await submit(lib, 'v1.0.0 đã phát hành.', [
   { type: 'GIT_TAG', url: 'https://example.org/vitok', ref: 'v1.0.0' },
   { type: 'URL', url: 'https://example.org/vitok/actions/runs/1' },
 ]), [PASS, PASS, PASS])
+await finalize(lib)
 await tx(CREATOR, 'escrow', 'withdrawCreator', [lib])
 campaign = await read('escrow', 'getCampaign', [lib])
-expect(campaign.creatorWithdrawn === 585n * USDC && campaign.current === 1, 'milestone 1 pays 600 minus three fees')
+expect(campaign.creatorWithdrawn === 582n * USDC && campaign.current === 1, 'milestone 1 pays 600 minus three fees')
 await warp(2 * DAY)
 const openCase = await submit(lib, 'Bộ đo và báo cáo đã có trong repo.', [
   { type: 'GIT_COMMIT', url: 'https://example.org/vitok', ref: '4f2a9c1' },
@@ -172,6 +199,6 @@ const openCase = await submit(lib, 'Bộ đo và báo cáo đã có trong repo.'
 const seated = await draw(openCase)
 
 const escrowBalance = await read('token', 'balanceOf', [deployment.escrow])
-expect(escrowBalance === (270n + 300n + 400n) * USDC, 'escrow holds exactly what it still owes')
+expect(escrowBalance === (282n + 300n + 400n) * USDC, 'escrow holds exactly what it still owes')
 console.log(`Đã nạp 3 campaign: #${icons} hoàn tiền, #${docs} đang gọi vốn, #${lib} đang chờ tòa #${openCase}.`)
 console.log('Judge của tòa đang mở:', seated.map((j) => `Judge ${accounts.findIndex((a) => a.address === j) - 4}`).join(', '))

@@ -15,16 +15,16 @@ export function CreateCampaign({ ctx }: { ctx: Ctx }) {
   const [category, setCategory] = useState('OPEN_SOURCE')
   const [links, setLinks] = useState('')
   const [fundingDays, setFundingDays] = useState('14')
-  const [fee, setFee] = useState('5')
+  const [fee, setFee] = useState('1')
   const [rows, setRows] = useState<Row[]>([emptyRow()])
   const update = (index: number, patch: Partial<Row>) =>
     setRows(rows.map((row, i) => (i === index ? { ...row, ...patch } : row)))
 
   let budgets: bigint[] = []
-  let judgeFee = 0n
+  let feeBps = 0n
   try {
     budgets = rows.map((row) => parseUsdc(row.budget))
-    judgeFee = parseUsdc(fee)
+    feeBps = BigInt(Math.round(Number(fee.replace(',', '.')) * 100) || 0)
   } catch {
     // Left as zero; the checks below report it.
   }
@@ -34,9 +34,9 @@ export function CreateCampaign({ ctx }: { ctx: Ctx }) {
   rows.forEach((row, i) => {
     if (!row.title.trim()) problems.push(`Milestone ${i + 1} cần có tên.`)
     if (!row.criteria.trim()) problems.push(`Milestone ${i + 1} cần ít nhất một tiêu chí nghiệm thu.`)
-    if ((budgets[i] ?? 0n) <= 6n * judgeFee) {
-      problems.push(`Ngân sách milestone ${i + 1} phải lớn hơn 6 lần phí Judge (${usdc(6n * judgeFee)} ${SYMBOL}).`)
-    }
+    const judgeFee = ((budgets[i] ?? 0n) * feeBps) / 10000n
+    if (judgeFee === 0n) problems.push(`Milestone ${i + 1}: phí cho mỗi Judge đang bằng 0.`)
+    else if ((budgets[i] ?? 0n) <= 12n * judgeFee) problems.push('Tỉ lệ phí Judge quá cao: phải dưới 8,33%.')
     if (!(Number(row.days) > 0)) problems.push(`Milestone ${i + 1} cần thời hạn nộp lớn hơn 0 ngày.`)
   })
   if (!(Number(fundingDays) > 0)) problems.push('Thời gian gọi vốn phải lớn hơn 0 ngày.')
@@ -59,7 +59,7 @@ export function CreateCampaign({ ctx }: { ctx: Ctx }) {
       const receipt = await send(me, {
         to: 'escrow',
         fn: 'createCampaign',
-        args: [goal, deadline, judgeFee, budgets, windows, terms],
+        args: [goal, deadline, feeBps, budgets, windows, terms],
       })
       for (const log of receipt.logs) {
         if (log.address.toLowerCase() !== addresses.escrow.toLowerCase()) continue
@@ -98,7 +98,7 @@ export function CreateCampaign({ ctx }: { ctx: Ctx }) {
             <input className="narrow" inputMode="decimal" value={fundingDays} onChange={(e) => setFundingDays(e.target.value)} />
           </label>
           <label>
-            Phí cho mỗi Judge ({SYMBOL})
+            Phí cho mỗi Judge (% ngân sách milestone)
             <input className="narrow" inputMode="decimal" value={fee} onChange={(e) => setFee(e.target.value)} />
           </label>
         </div>
@@ -156,7 +156,8 @@ export function CreateCampaign({ ctx }: { ctx: Ctx }) {
       <section className="panel">
         <p>
           Goal: <b>{usdc(goal)} {SYMBOL}</b> (tổng ngân sách các milestone). Mỗi lần tòa ra phán quyết, tối đa{' '}
-          {usdc(3n * judgeFee)} {SYMBOL} phí Judge được trừ vào ngân sách của milestone đó.
+          {(Number(feeBps) * 3) / 100}% ngân sách của milestone đó được trả cho ba Judge. Kháng cáo bị bác thì bên
+          kháng cáo trả phí tòa kháng cáo.
         </p>
         {problems.length > 0 && (
           <ul className="problems">
