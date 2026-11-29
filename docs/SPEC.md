@@ -283,6 +283,22 @@ tỉ lệ việc tồi được trả cao hơn cả bản v1.1 ở 9 trên 288 �
 trả công khi không cần đến, nên động lực tham gia của họ yếu; mô hình giả định họ tham gia như
 mọi Judge khác.
 
+Các luật tòa đã chọn so với những luật có thể chọn (`research/design_space.py`): quét 130 luật
+(tòa đầu 3 hay 5 ghế; PASS lệch thì cho qua, lấy thêm Judge, hay FAIL; 0–2 ghế dự bị; soát lại
+0–100% phán quyết PASS dù không ai kháng cáo) theo ba chi phí: việc tồi được trả, việc tốt bị
+từ chối, số phí Judge phải trả. Không luật nào hơn bản hiện tại ở cả ba; mọi cải thiện ở một
+cột đều trả bằng cột khác. Ba điều rút ra:
+
+- Soát lại ngẫu nhiên phán quyết PASS mà không cần người kháng cáo chỉ đáng tiền khi hơn một
+  nửa số bản nộp là việc tồi (phí 1% mỗi Judge). Vì vậy cơ chế giữ kháng cáo có người đặt cược
+  làm công cụ chính, và điểm cần củng cố là rào cản đối với người kháng cáo.
+- Tòa đầu 5 ghế giảm một nửa cả hai loại sai (việc tồi được trả 8,3% còn 4,1%, việc tốt bị từ
+  chối 1,4% còn 0,7%) với giá khoảng 2,5 phí Judge mỗi lần nộp. Chưa đưa vào hợp đồng.
+- Ở điểm xấu nhất của lưới (kẻ tấn công giữ tới 30% số vé, Judge đúng 67%), luật nào cũng hỏng
+  một trong hai phía: các luật coi PASS lệch là FAIL từ chối ít nhất 53% việc tốt, mọi luật còn
+  lại trả cho việc tồi ở ít nhất 49% số vụ, kể cả khi soát lại mọi phán quyết PASS. Luật tòa
+  không sửa được điểm này; nó thuộc về chi phí của kẻ tấn công (mức cọc, mức phạt).
+
 Không sửa được trong phạm vi "pool mở, dựa trên tiền cọc, không admin":
 
 - **Một người nhiều ví (Sybil), tức tấn công tuyến tính theo vốn.** Mỗi ví một vé không cản
