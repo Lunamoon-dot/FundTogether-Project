@@ -96,7 +96,8 @@ export function CampaignDetail({ ctx, campaign }: { ctx: Ctx; campaign: Campaign
         <p className="muted">
           {staged
             ? `Gọi vốn theo từng milestone: mỗi milestone có một vòng góp riêng, mở sau khi milestone trước đã được nghiệm thu (${Number(campaign.roundWindow) / 86400} ngày mỗi vòng).`
-            : 'Gọi vốn một lần cho cả campaign; tiền được chi dần theo từng milestone.'}
+            : 'Gọi vốn một lần cho cả campaign; tiền được chi dần theo từng milestone.'}{' '}
+          Tòa đầu của mỗi lần nộp có {campaign.courtSize} Judge; PASS cần đủ {campaign.courtSize} phiếu PASS.
         </p>
         {campaign.state === CampaignState.FUNDING && !staged && (
           <p className="muted">
@@ -275,7 +276,8 @@ function MilestoneCard({ ctx, campaign, index }: { ctx: Ctx; campaign: Campaign;
 function AppealBox({ ctx, campaign, index }: { ctx: Ctx; campaign: Campaign; index: number }) {
   const { snap, me, busy, run } = ctx
   const milestone = campaign.milestones[index]
-  const bond = 8n * milestone.fee
+  const appealSeats = campaign.courtSize + 2
+  const bond = BigInt(appealSeats + 3) * milestone.fee
   const missing = bond - milestone.appealRaised
   const open = snap.now < milestone.deadline
   const [share, setShare] = useState('')
@@ -291,7 +293,7 @@ function AppealBox({ ctx, campaign, index }: { ctx: Ctx; campaign: Campaign; ind
     run(async () => {
       await ensureAllowance(me, 'escrow', missing)
       await send(me, { to: 'escrow', fn: 'appeal', args: [campaign.id] })
-    }, 'Đã kháng cáo. Năm Judge chưa từng xét vụ này sẽ xét lại đúng bằng chứng này.')
+    }, `Đã kháng cáo. ${appealSeats} Judge chưa từng xét vụ này sẽ xét lại đúng bằng chứng này.`)
   const fund = () =>
     run(async () => {
       await ensureAllowance(me, 'escrow', shareValue)
@@ -304,8 +306,8 @@ function AppealBox({ ctx, campaign, index }: { ctx: Ctx; campaign: Campaign; ind
       <b>Tòa phán PASS.</b>{' '}
       {open ? `Hạn kháng cáo: ${timeLeft(snap.now, milestone.deadline)}. ` : 'Đã hết hạn kháng cáo. '}
       Ai cũng được kháng cáo, một lần cho mỗi lần nộp. Kháng cáo cần tiền cược {usdc(bond)} {SYMBOL}; nhiều người
-      có thể cùng góp, mỗi phần ít nhất {usdc(milestone.fee)} {SYMBOL}, và chia kết quả theo tỉ lệ đã góp. Năm
-      Judge mới xét lại; cần 3 phiếu FAIL để lật phán quyết.
+      có thể cùng góp, mỗi phần ít nhất {usdc(milestone.fee)} {SYMBOL}, và chia kết quả theo tỉ lệ đã góp.{' '}
+      {appealSeats} Judge mới xét lại; cần {(appealSeats + 1) / 2} phiếu FAIL để lật phán quyết.
       {milestone.appealRaised > 0n && (
         <>
           {' '}
@@ -405,7 +407,7 @@ export function CaseBox({ ctx, c }: { ctx: Ctx; c: Case }) {
     <div className="case">
       <div className="titlerow">
         <h4>
-          {{ first: 'Tòa', extension: 'Tòa mở rộng (thêm 2 Judge)', appeal: 'Tòa kháng cáo (5 Judge)' }[c.kind]} #{String(c.id)}
+          {{ first: 'Tòa', extension: 'Tòa mở rộng (thêm 2 Judge)', appeal: `Tòa kháng cáo (${c.size} Judge)` }[c.kind]} #{String(c.id)}
           {c.excludedCaseId > 0n && (
             <span className="muted">
               {' '}
@@ -486,7 +488,7 @@ export function CaseBox({ ctx, c }: { ctx: Ctx; c: Case }) {
           </button>
           <span className="muted">
             {blocker ??
-              'Ba vé thấp nhất nhận ghế trước hạn sẽ lập tòa. Vé của mỗi ví là cố định; nhận sớm hay muộn không đổi kết quả.'}
+              `${c.size} vé thấp nhất nhận ghế trước hạn sẽ lập tòa. Vé của mỗi ví là cố định; nhận sớm hay muộn không đổi kết quả.`}
           </span>
         </div>
       )}

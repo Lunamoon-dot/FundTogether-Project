@@ -232,7 +232,7 @@ function CampaignList({ ctx }: { ctx: Ctx }) {
     return (
       <div className="empty">
         <h1>Chưa có campaign nào</h1>
-        <p>Tiền tài trợ nằm trong escrow và chỉ được chi theo từng milestone, sau khi có đủ 3 phiếu PASS của các Judge.</p>
+        <p>Tiền tài trợ nằm trong escrow và chỉ được chi theo từng milestone, sau khi tòa Judge có đủ phiếu PASS.</p>
         <a className="button primary" href="#create">
           Tạo campaign đầu tiên
         </a>

@@ -11,7 +11,7 @@ interface IConflictSource {
 }
 
 /// @title JudgeCourt
-/// @notice Judge stakes, courts of two, three or five Judges chosen by sortition, commit-reveal
+/// @notice Judge stakes, courts of two to seven Judges chosen by sortition, commit-reveal
 ///         voting, fees, and the stake a Judge loses when a larger court overturns a PASS.
 ///         See docs/SPEC.md sections 4.3 to 4.5. Only the escrow opens, closes and resolves cases.
 ///
@@ -58,20 +58,20 @@ contract JudgeCourt is ReentrancyGuard {
         uint64 drawDeadline; // seats can be claimed before this
         uint64 commitDeadline;
         uint64 revealDeadline;
-        uint8 size; // votes this court counts: 2, 3 or 5
+        uint8 size; // votes this court counts: 2, 3, 5 or 7
         uint8 seats; // Judges seated, reserves included; kept in ticket order
-        uint8 counted; // bit i set: the vote of seat i was counted in the ruling
+        uint16 counted; // bit i set: the vote of seat i was counted in the ruling
         uint8 commits;
         uint8 reveals;
         bool held; // PASS voters' stake stays locked until the escrow resolves the case
-        address[7] judges;
-        uint256[7] tickets;
-        bytes32[7] commitments;
-        Vote[7] votes;
-        uint64[7] revealBlocks; // where each seat's reasons were logged
+        address[9] judges;
+        uint256[9] tickets;
+        bytes32[9] commitments;
+        Vote[9] votes;
+        uint64[9] revealBlocks; // where each seat's reasons were logged
     }
 
-    uint256 public constant MAX_SEATS = 7;
+    uint256 public constant MAX_SEATS = 9;
     uint256 public constant RESERVES = 2;
     uint256 public constant MAX_REASON_BYTES = 2048;
     /// EIP-2935 block-hash history. Where it exists a seed can be fixed for about 8,000 blocks
@@ -222,7 +222,8 @@ contract JudgeCourt is ReentrancyGuard {
 
     /// @param value the amount the ruling decides (the milestone budget).
     /// @param excludedCaseId a previous case whose Judges may not sit again (0 = none).
-    /// @param size seats: 3 for a first court, 2 for its extension, 5 for an appeal court.
+    /// @param size seats: 3 or 5 for a first court, 2 for its extension, two more than the
+    ///        first court for an appeal court.
     function openCase(
         uint256 campaignId,
         uint256 milestoneId,
@@ -233,7 +234,7 @@ contract JudgeCourt is ReentrancyGuard {
         uint8 size
     ) external returns (uint256 caseId) {
         if (msg.sender != escrow) revert NotEscrow();
-        if (size != 2 && size != 3 && size != 5) revert InvalidSize();
+        if (size != 2 && size != 3 && size != 5 && size != 7) revert InvalidSize();
         caseId = ++caseCount;
         Case storage c = _cases[caseId];
         c.campaignId = campaignId;
@@ -385,7 +386,7 @@ contract JudgeCourt is ReentrancyGuard {
             }
             uint256 quorum = (uint256(c.size) + 1) / 2;
             outcome = pass >= quorum ? Outcome.PASS : fail >= quorum ? Outcome.FAIL : Outcome.VOID;
-            c.counted = uint8(mask);
+            c.counted = uint16(mask);
             c.held = hold && outcome == Outcome.PASS;
             feePaid = _settleSeats(caseId, c, pass + fail, outcome == Outcome.VOID ? 0 : c.fee);
         }

@@ -50,6 +50,8 @@ export type Campaign = {
   fundingDeadline: bigint
   /** 0: the whole goal is raised at once. Otherwise: seconds each later milestone's round stays open. */
   roundWindow: bigint
+  /** Seats of the first court on each submission: 3 or 5. The appeal court has two more. */
+  courtSize: number
   current: number
   goal: bigint
   feeBps: bigint
@@ -234,6 +236,7 @@ export async function loadSnapshot(me: Address): Promise<Snapshot> {
     }),
   )
 
+  const firstCourtSize = (campaignId: bigint) => campaigns.find((c) => c.id === campaignId)?.courtSize ?? 3
   const ZERO_SEED = `0x${'0'.repeat(64)}`
   const cases = await Promise.all(
     range(caseCount).map(async (id): Promise<Case> => {
@@ -260,7 +263,7 @@ export async function loadSnapshot(me: Address): Promise<Snapshot> {
         state,
         myTicket,
         reasons,
-        kind: raw.size === 5 ? 'appeal' : raw.size === 2 ? 'extension' : 'first',
+        kind: raw.size === 2 ? 'extension' : raw.size === firstCourtSize(raw.campaignId) + 2 ? 'appeal' : 'first',
       }
     }),
   )

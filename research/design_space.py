@@ -21,7 +21,7 @@ from math import comb
 import appeal_model as m
 from sensitivity import A, P, Q
 
-APPEAL_SEATS = 5
+APPEAL_EXTRA = 2  # an appeal court has two more seats than the first court
 
 
 def court(n, s, reserves=0, cautious=False):
@@ -64,8 +64,8 @@ def submission(s, rule, appeal):
         void += first["split"] * more[m.V]
         seats += 2 * first["split"]
     reviewed = audit + (1 - audit) * appeal
-    overturn = court(APPEAL_SEATS, s, reserves, False)[m.F]
-    seats += APPEAL_SEATS * provisional * reviewed
+    overturn = court(n + APPEAL_EXTRA, s, reserves, False)[m.F]
+    seats += (n + APPEAL_EXTRA) * provisional * reviewed
     return provisional * (1 - reviewed * overturn), fail + provisional * reviewed * overturn, void, seats
 
 

@@ -1,4 +1,4 @@
-# FundTogether — SPEC v1.6
+# FundTogether — SPEC v1.7
 
 Tài liệu chuẩn duy nhất. Mã lệch với tài liệu này là lỗi của một trong hai và phải sửa ngay.
 Mọi thay đổi luật là một phiên bản mới (v1.1, …) và có một dòng trong `DECISIONS.md`.
@@ -47,8 +47,8 @@ giao dịch: hợp đồng phát chuỗi đó trong event và chỉ lưu `keccak
 | `revealWindow` | Thời gian reveal sau hạn commit | 1 ngày |
 
 Hằng số: tối đa 8 milestone; chuỗi JSON tối đa 8.192 byte; lý do của Judge tối đa 2.048 byte;
-tòa đầu 3 ghế, tòa mở rộng 2 ghế, tòa kháng cáo 5 ghế, mỗi tòa thêm tối đa 2 ghế dự bị;
-tiền cược kháng cáo `8 f_i`.
+tòa đầu `n` = 3 hoặc 5 ghế do creator chọn (luật 1b), tòa mở rộng 2 ghế, tòa kháng cáo `n + 2`
+ghế, mỗi tòa thêm tối đa 2 ghế dự bị; tiền cược kháng cáo `(n + 5) f_i`.
 
 ## 4. Luật
 
@@ -58,7 +58,14 @@ tiền cược kháng cáo `8 f_i`.
    4a), tỉ lệ phí Judge `r` (phần vạn), danh sách
    milestone (ngân sách `b_i`, thời hạn nộp `w_i`) và chuỗi mô tả (gồm tiêu chí nghiệm thu của
    từng milestone). Phí cho mỗi Judge ở milestone `i` là `f_i = ⌊b_i × r / 10.000⌋`. Điều kiện:
-   1–8 milestone, `Σ b_i = G`, `f_i > 0` và `b_i > 20 f_i` với mọi `i` (tức `r` dưới 5%).
+   1–8 milestone, `Σ b_i = G`, `f_i > 0` và `b_i > (4n + 8) f_i` với mọi `i` (tức `r` dưới 5%
+   khi `n = 3`, dưới 3,57% khi `n = 5`).
+1b. `createCampaign` cũng đóng băng số ghế `n` của tòa đầu: 3 hoặc 5. Các luật dưới đây viết
+   cho `n = 3`; với `n = 5` đọc như sau: tòa đầu 5 Judge, quorum 3; PASS cần đủ 5 phiếu PASS
+   (luật 13b: tòa đầu PASS với ít hơn 5 phiếu PASS thì mở tòa mở rộng 2 Judge, một phiếu PASS
+   ở đó là đủ); tòa kháng cáo 7 Judge, 4 phiếu FAIL lật phán quyết; tiền cược `10 f_i`; phạt
+   toàn bộ khi tòa kháng cáo có 6 hoặc 7 phiếu FAIL, một nửa nếu ít hơn (luật 25); phí tính
+   vào một milestone không quá `28 f_i`.
 2. `contribute` chỉ nhận khi còn hạn, không vượt `G`, và mỗi lần góp ít nhất `minContribution`
    (hoặc đúng phần còn thiếu nếu phần đó nhỏ hơn).
 3. Đủ `G`: campaign chuyển sang `ACTIVE`, milestone 0 bắt đầu tính hạn nộp. Không ai được trả gì.
@@ -198,7 +205,7 @@ từng milestone** (`roundWindow > 0`); khi đó:
     - số dư token của escrow `= Σ (raised − creator đã rút − phí Judge đã trả − đã hoàn) + tiền đặt cọc bị mất đã nhập quỹ hoàn + tiền cược kháng cáo đang giữ + tiền đặt cọc của creator đang giữ + các khoản chờ rút (tiền cược và tiền đặt cọc trả lại, thưởng, bồi thường)`;
     - số dư token của tòa `= tổng tiền cọc của Judge + số dư chờ rút + phần bị khóa`;
     - creator chỉ được ghi có sau phán quyết chung cuộc PASS, và không quá `b_i` cho mỗi milestone;
-    - phí tính vào một milestone không quá `20 f_i`, luôn nhỏ hơn `b_i`;
+    - phí tính vào một milestone không quá `(4n + 8) f_i`, luôn nhỏ hơn `b_i`;
     - tiền cọc của mỗi Judge không nhỏ hơn phần đang bị giữ cộng phần của ghế đang ngồi; khi
       mọi campaign đã kết thúc thì không còn đồng cọc nào bị giữ.
 
@@ -305,10 +312,13 @@ cột đều trả bằng cột khác. Ba điều rút ra:
   nửa số bản nộp là việc tồi (phí 1% mỗi Judge). Vì vậy cơ chế giữ kháng cáo có người đặt cược
   làm công cụ chính, và điểm cần củng cố là rào cản đối với người kháng cáo.
 - Tòa đầu 5 ghế giảm một nửa cả hai loại sai (việc tồi được trả 8,3% còn 4,1%, việc tốt bị từ
-  chối 1,4% còn 0,7%) với giá khoảng 2,5 phí Judge mỗi lần nộp. Chưa đưa vào hợp đồng.
+  chối 1,4% còn 0,7%) với giá khoảng 2,5 phí Judge mỗi lần nộp. Từ v1.7 creator chọn được
+  (luật 1b), đi cùng tòa kháng cáo 7 ghế: khi có người kháng cáo, việc tồi được trả 0,14% thay
+  vì 0,49%. Nó không giúp khi Judge vừa kém vừa hay vắng (đúng 67%, vắng 31%: việc tốt bị từ
+  chối 11,2% so với 10,7%), và một lần nộp cần tới 14 Judge khác nhau thay vì 10.
 - Ở điểm xấu nhất của lưới (kẻ tấn công giữ tới 30% số vé, Judge đúng 67%), luật nào cũng hỏng
   một trong hai phía: các luật coi PASS lệch là FAIL từ chối ít nhất 53% việc tốt, mọi luật còn
-  lại trả cho việc tồi ở ít nhất 49% số vụ, kể cả khi soát lại mọi phán quyết PASS. Luật tòa
+  lại trả cho việc tồi ở ít nhất 52% số vụ, kể cả khi soát lại mọi phán quyết PASS. Luật tòa
   không sửa được điểm này; nó thuộc về chi phí của kẻ tấn công (mức cọc, mức phạt).
 
 Gian lận có lãi không (`research/attack_cost.py`): trước v1.6 creator nộp việc tồi không mất

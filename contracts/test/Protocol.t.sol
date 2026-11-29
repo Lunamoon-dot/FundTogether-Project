@@ -18,23 +18,27 @@ contract ProtocolTest is Base {
 
         budgets[0] = 100 * USDC;
         vm.expectRevert(CampaignEscrow.InvalidTerms.selector); // budgets do not add up to goal
-        escrow.createCampaign(99 * USDC, deadline, 0, RATE, budgets, windows, "t");
+        escrow.createCampaign(99 * USDC, deadline, 0, RATE, 3, budgets, windows, "t");
 
         vm.expectRevert(CampaignEscrow.InvalidTerms.selector); // twenty fees would eat the budget
-        escrow.createCampaign(100 * USDC, deadline, 0, 500, budgets, windows, "t");
+        escrow.createCampaign(100 * USDC, deadline, 0, 500, 3, budgets, windows, "t");
 
         vm.expectRevert(CampaignEscrow.InvalidTerms.selector); // Judges must be paid
-        escrow.createCampaign(100 * USDC, deadline, 0, 0, budgets, windows, "t");
+        escrow.createCampaign(100 * USDC, deadline, 0, 0, 3, budgets, windows, "t");
 
         budgets[0] = 100 * USDC;
         vm.expectRevert(CampaignEscrow.InvalidTerms.selector); // deadline in the past
-        escrow.createCampaign(100 * USDC, uint64(block.timestamp), 0, RATE, budgets, windows, "t");
+        escrow.createCampaign(
+            100 * USDC, uint64(block.timestamp), 0, RATE, 3, budgets, windows, "t"
+        );
 
         vm.expectRevert(CampaignEscrow.InvalidTerms.selector); // empty terms
-        escrow.createCampaign(100 * USDC, deadline, 0, RATE, budgets, windows, "");
+        escrow.createCampaign(100 * USDC, deadline, 0, RATE, 3, budgets, windows, "");
 
         vm.expectRevert(CampaignEscrow.InvalidTerms.selector); // nine milestones
-        escrow.createCampaign(100 * USDC, deadline, 0, RATE, new uint256[](9), new uint64[](9), "t");
+        escrow.createCampaign(
+            100 * USDC, deadline, 0, RATE, 3, new uint256[](9), new uint64[](9), "t"
+        );
     }
 
     /// Rule 2.
@@ -213,7 +217,7 @@ contract ProtocolTest is Base {
         windows[0] = windows[1] = windows[2] = 7 * DAY;
         vm.prank(creator);
         uint256 id = escrow.createCampaign(
-            600 * USDC, uint64(block.timestamp) + DAY, 5 * DAY, RATE, budgets, windows, "t"
+            600 * USDC, uint64(block.timestamp) + DAY, 5 * DAY, RATE, 3, budgets, windows, "t"
         );
         vm.prank(alice);
         escrow.contribute(id, 100 * USDC);
@@ -806,7 +810,7 @@ contract ProtocolTest is Base {
         windows[0] = DAY;
         vm.startPrank(creator);
         uint256 id = odd.createCampaign(
-            100 * USDC, uint64(block.timestamp) + DAY, 0, 400, budgets, windows, "t"
+            100 * USDC, uint64(block.timestamp) + DAY, 0, 400, 3, budgets, windows, "t"
         );
         vm.stopPrank();
         vm.startPrank(alice);
@@ -822,7 +826,7 @@ contract ProtocolTest is Base {
             oddCourt.claimSeat(1);
         }
         vm.warp(oddCourt.getCase(1).drawDeadline);
-        address[7] memory seated = oddCourt.getCase(1).judges;
+        address[9] memory seated = oddCourt.getCase(1).judges;
         for (uint256 i = 0; i < 2; i++) {
             bytes32 commitment = oddCourt.hashVote(
                 1, seated[i], JudgeCourt.Vote.PASS, _salt(seated[i]), keccak256("reason")

@@ -17,6 +17,7 @@ export function CreateCampaign({ ctx }: { ctx: Ctx }) {
   const [fundingDays, setFundingDays] = useState('14')
   const [fee, setFee] = useState('1')
   const [staged, setStaged] = useState(false)
+  const [courtSize, setCourtSize] = useState(3)
   const [roundDays, setRoundDays] = useState('7')
   const [rows, setRows] = useState<Row[]>([emptyRow()])
   const update = (index: number, patch: Partial<Row>) =>
@@ -38,7 +39,8 @@ export function CreateCampaign({ ctx }: { ctx: Ctx }) {
     if (!row.criteria.trim()) problems.push(`Milestone ${i + 1} cần ít nhất một tiêu chí nghiệm thu.`)
     const judgeFee = ((budgets[i] ?? 0n) * feeBps) / 10000n
     if (judgeFee === 0n) problems.push(`Milestone ${i + 1}: phí cho mỗi Judge đang bằng 0.`)
-    else if ((budgets[i] ?? 0n) <= 20n * judgeFee) problems.push('Tỉ lệ phí Judge quá cao: phải dưới 5%.')
+    else if ((budgets[i] ?? 0n) <= BigInt(4 * courtSize + 8) * judgeFee)
+      problems.push(`Tỉ lệ phí Judge quá cao: phải dưới ${courtSize === 5 ? '3,57' : '5'}% với tòa ${courtSize} Judge.`)
     if (!(Number(row.days) > 0)) problems.push(`Milestone ${i + 1} cần thời hạn nộp lớn hơn 0 ngày.`)
   })
   if (!(Number(fundingDays) > 0)) problems.push('Thời gian gọi vốn phải lớn hơn 0 ngày.')
@@ -62,7 +64,7 @@ export function CreateCampaign({ ctx }: { ctx: Ctx }) {
       const receipt = await send(me, {
         to: 'escrow',
         fn: 'createCampaign',
-        args: [goal, deadline, staged ? BigInt(Math.round(Number(roundDays) * 86400)) : 0n, feeBps, budgets, windows, terms],
+        args: [goal, deadline, staged ? BigInt(Math.round(Number(roundDays) * 86400)) : 0n, feeBps, courtSize, budgets, windows, terms],
       })
       for (const log of receipt.logs) {
         if (log.address.toLowerCase() !== addresses.escrow.toLowerCase()) continue
@@ -76,7 +78,7 @@ export function CreateCampaign({ ctx }: { ctx: Ctx }) {
       <h1>Tạo campaign</h1>
       <p className="muted">
         Mọi thứ dưới đây đóng băng ngay khi tạo: goal, milestone, ngân sách, tiêu chí. Tiền chỉ đến tay bạn theo từng
-        milestone, sau khi có đủ 3 phiếu PASS của các Judge.
+        milestone, sau khi có đủ phiếu PASS của các Judge.
       </p>
       <section className="panel form">
         <label>
@@ -104,6 +106,13 @@ export function CreateCampaign({ ctx }: { ctx: Ctx }) {
             </select>
           </label>
           <label>
+            Tòa đầu của mỗi lần nộp
+            <select value={courtSize} onChange={(e) => setCourtSize(Number(e.target.value))}>
+              <option value={3}>3 Judge</option>
+              <option value={5}>5 Judge</option>
+            </select>
+          </label>
+          <label>
             {staged ? 'Thời gian gọi vốn cho milestone 1 (ngày)' : 'Thời gian gọi vốn (ngày)'}
             <input className="narrow" inputMode="decimal" value={fundingDays} onChange={(e) => setFundingDays(e.target.value)} />
           </label>
@@ -124,6 +133,11 @@ export function CreateCampaign({ ctx }: { ctx: Ctx }) {
               ? 'Theo từng milestone: backer chỉ góp cho milestone kế tiếp, sau khi đã thấy kết quả milestone trước. Bạn chỉ chắc chắn có ngân sách của milestone đang làm; một vòng góp không đủ thì campaign dừng ở đó.'
               : 'Một lần: toàn bộ goal được góp trước khi bắt đầu. Bạn chắc chắn có đủ ngân sách cho mọi milestone được nghiệm thu; backer cam kết tiền cho cả campaign ngay từ đầu.'}
           </>
+        </p>
+        <p className="muted small">
+          {courtSize === 5
+            ? 'Tòa 5 Judge: PASS cần đủ 5 phiếu PASS, tòa kháng cáo có 7 Judge. Theo mô hình, cả hai loại phán quyết sai giảm khoảng một nửa so với tòa 3 Judge; đổi lại mỗi lần nộp tốn thêm khoảng 2,5 phí Judge và cần nhiều Judge hơn.'
+            : 'Tòa 3 Judge: PASS cần đủ 3 phiếu PASS, tòa kháng cáo có 5 Judge. Ít phí hơn; phù hợp với milestone giá trị nhỏ.'}
         </p>
         <label>
           Đường dẫn (repo, website), cách nhau bằng dấu cách
@@ -179,7 +193,7 @@ export function CreateCampaign({ ctx }: { ctx: Ctx }) {
       <section className="panel">
         <p>
           Goal: <b>{usdc(goal)} {SYMBOL}</b> (tổng ngân sách các milestone). Mỗi Judge có phiếu hợp lệ nhận{' '}
-          {Number(feeBps) / 100}% ngân sách của milestone: 3 Judge cho một lần xét, thêm 2 Judge nếu phiếu PASS
+          {Number(feeBps) / 100}% ngân sách của milestone: {courtSize} Judge cho một lần xét, thêm 2 Judge nếu phiếu PASS
           không nhất trí. Kháng cáo không lật được phán quyết thì bên kháng cáo trả phí tòa kháng cáo.
         </p>
         {problems.length > 0 && (

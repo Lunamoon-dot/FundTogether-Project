@@ -30,6 +30,7 @@ milestone, sau khi các Judge chọn ngẫu nhiên cho đủ ba phiếu PASS cho
 | P3e | Ghế dự bị cho mỗi tòa (SPEC v1.5); phân tích độ nhạy `research/sensitivity.py` | Xong ở hợp đồng, giao diện và kịch bản mẫu trên chain local |
 | P3f | So sánh 130 luật tòa theo ba chi phí (`research/design_space.py`) | Xong; không luật nào hơn v1.5 ở cả ba chi phí |
 | P3g | Tiền đặt cọc của creator, tiền cược kháng cáo góp chung (SPEC v1.6); mô hình lãi lỗ của gian lận `research/attack_cost.py` | Xong ở hợp đồng, giao diện và kịch bản mẫu trên chain local |
+| P3h | Tòa đầu 3 hoặc 5 ghế do creator chọn, tòa kháng cáo lớn hơn 2 ghế (SPEC v1.7) | Xong ở hợp đồng, giao diện và kịch bản mẫu trên chain local |
 | P4 | Giao diện cho người dùng thật: chỉ dẫn từng bước, điện thoại, trang hướng dẫn | Chưa làm |
 | P5 | Thử với cộng đồng trên testnet (cũng là G4) | Chưa bắt đầu |
 | P6 | Kiểm toán độc lập, rà soát pháp lý | Cần bên ngoài |

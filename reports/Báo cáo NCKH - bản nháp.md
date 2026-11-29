@@ -54,7 +54,7 @@ Ngoài phạm vi: triển khai với tiền thật, kiểm toán bảo mật đ�
 
 ## 3. Cơ chế
 
-Tài liệu chuẩn là `docs/SPEC.md` (bản 1.6). Tóm tắt:
+Tài liệu chuẩn là `docs/SPEC.md` (bản 1.7). Tóm tắt:
 
 **Campaign.** Creator đóng băng ngay từ đầu: mục tiêu, danh sách milestone, ngân sách và tiêu
 chí nghiệm thu của từng milestone, tỉ lệ phí trả cho Judge. Không ai sửa được sau đó.
@@ -72,6 +72,8 @@ sai thì creator nộp lại được. Vì vậy:
 
 - FAIL chỉ cần 2 phiếu và có hiệu lực ngay; creator được nộp lại một lần.
 - PASS cần 3 phiếu PASS. Nếu tòa đầu chỉ có 2, hợp đồng tự lấy thêm 2 Judge.
+- Creator có thể chọn tòa đầu 5 Judge cho campaign của mình: PASS khi đó cần 5 phiếu PASS và
+  tòa kháng cáo có 7 Judge.
 - Chỉ PASS bị kháng cáo. Ai cũng kháng cáo được, bằng tiền cược, lên một tòa 5 Judge mới.
   Nhiều người có thể cùng góp tiền cược và chia kết quả theo tỉ lệ.
 - Chỉ Judge bỏ phiếu PASS bị giữ cọc, và bị phạt khi tòa kháng cáo lật lại. Một nửa tiền
@@ -92,7 +94,7 @@ khoản này chia cho người đã góp.
 | Phân tích độ nhạy trên 288 điểm tham số | Kiểm tra kết luận có đứng vững khi giả định đổi | `research/sensitivity.py` |
 | So sánh một họ 130 luật tòa theo ba chi phí | Kiểm tra bộ luật đã chọn có bị luật khác đánh bại không | `research/design_space.py` |
 | Mô hình lãi lỗ của người gian lận | Xác định cơ chế lấy được gì của creator nộp việc không đạt | `research/attack_cost.py` |
-| Kiểm thử luật (63 kiểm thử) và 4 kiểm thử bất biến có sinh ngẫu nhiên | Xác nhận hợp đồng làm đúng luật, tiền không sinh ra hay mất đi | `contracts/test/` |
+| Kiểm thử luật (72 kiểm thử) và 4 kiểm thử bất biến có sinh ngẫu nhiên | Xác nhận hợp đồng làm đúng luật, tiền không sinh ra hay mất đi | `contracts/test/` |
 | Cài lỗi cố ý (mutation) | Xác nhận bộ kiểm thử bắt được lỗi | kết quả ở mục 5.5 |
 | Kịch bản đầu-cuối trên chain local | Xác nhận toàn hệ thống chạy với số tiền chính xác | `app/scripts/seed.mjs` |
 | Thử nghiệm sơ bộ trong nhóm, 30 vụ có đáp án | Ước lượng độ chính xác của người chấm | `research/pilot/` |
@@ -141,9 +143,9 @@ trả, việc đạt bị từ chối, số phí Judge.
   1% mỗi Judge). Kháng cáo có người đặt cược, chỉ tốn tiền khi có người nghi ngờ, là công cụ
   đúng; vì vậy v1.6 hạ rào cản kháng cáo bằng cách cho góp chung tiền cược.
 - Tòa đầu 5 ghế giảm một nửa cả hai loại sai (8,3% còn 4,1%; 1,4% còn 0,7%) với giá khoảng
-  2,5 phí Judge mỗi lần nộp. Chưa đưa vào hợp đồng.
+  2,5 phí Judge mỗi lần nộp. Từ v1.7 creator chọn được, đi cùng tòa kháng cáo 7 ghế.
 - Ở điểm xấu nhất của lưới, luật nào cũng hỏng một phía: hoặc từ chối ít nhất 53% việc đạt,
-  hoặc trả cho việc không đạt ở ít nhất 49% số vụ.
+  hoặc trả cho việc không đạt ở ít nhất 52% số vụ.
 
 ### 5.2c Gian lận có lãi không
 
@@ -185,10 +187,10 @@ Dự án 4 milestone bằng nhau, `p` = 0,8, `q` = 0,1:
 
 ### 5.5 Hợp đồng và sản phẩm
 
-- 63 kiểm thử luật và 4 bất biến đều qua. Bất biến gồm: số dư token của hai hợp đồng luôn bằng
+- 72 kiểm thử luật và 4 bất biến đều qua. Bất biến gồm: số dư token của hai hợp đồng luôn bằng
   tổng các khoản còn nợ; creator chỉ được ghi có sau PASS chung cuộc; mọi campaign đều kết
   thúc được.
-- 38 lỗi cài cố ý qua bốn đợt (12, 6, 10 và 10) đều bị bộ kiểm thử bắt. Hai lỗi lọt ở lần chạy đầu
+- 46 lỗi cài cố ý qua năm đợt (12, 6, 10, 10 và 8) đều bị bộ kiểm thử bắt. Hai lỗi lọt ở lần chạy đầu
   đã dẫn tới hai kiểm thử mới.
 - Kịch bản mẫu chạy trọn 4 campaign trên chain local, có đủ: FAIL rồi nộp lại, tòa mở rộng,
   kháng cáo thành công do hai người cùng góp tiền cược, phạt Judge, creator mất tiền đặt cọc,
@@ -220,8 +222,8 @@ thiện được là động cơ: người nộp phải có gì để mất, và
 
 ## 8. Quá trình thực hiện
 
-Nhật ký `docs/DECISIONS.md` ghi 42 quyết định kèm ngày và lý do; `docs/SPEC.md` đi qua bảy
-phiên bản (1.0 đến 1.6), mỗi phiên bản là một commit. **[CẦN BỔ SUNG]** phân công trong nhóm
+Nhật ký `docs/DECISIONS.md` ghi 43 quyết định kèm ngày và lý do; `docs/SPEC.md` đi qua tám
+phiên bản (1.0 đến 1.7), mỗi phiên bản là một commit. **[CẦN BỔ SUNG]** phân công trong nhóm
 và mốc thời gian theo yêu cầu của trường.
 
 ## 9. Tái lập kết quả

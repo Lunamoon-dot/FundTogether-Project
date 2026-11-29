@@ -89,6 +89,8 @@ contract Handler is Test {
             uint64(block.timestamp) + 5 days,
             staged ? 2 days : 0,
             feeBps,
+            // Five seats when the fee rate leaves room for the 28 fees they can cost.
+            feeBps < 350 && budget % 2 == 0 ? 5 : 3,
             budgets,
             windows,
             "t"
@@ -153,7 +155,7 @@ contract Handler is Test {
     function commit(uint256 caseSeed, uint256 seat, bool pass) external {
         uint256 caseId = _caseIn(caseSeed, true);
         if (caseId == 0) return;
-        address judge = court.getCase(caseId).judges[seat % 7];
+        address judge = court.getCase(caseId).judges[seat % 9];
         JudgeCourt.Vote vote = pass ? JudgeCourt.Vote.PASS : JudgeCourt.Vote.FAIL;
         bytes32 commitment = court.hashVote(caseId, judge, vote, bytes32(caseId), keccak256("r"));
         vm.prank(judge);
@@ -233,7 +235,7 @@ contract Handler is Test {
     function reveal(uint256 caseSeed, uint256 seat) external {
         uint256 caseId = _caseIn(caseSeed, true);
         if (caseId == 0) return;
-        address judge = court.getCase(caseId).judges[seat % 7];
+        address judge = court.getCase(caseId).judges[seat % 9];
         vm.prank(judge);
         court.reveal(caseId, _committed[caseId][judge], bytes32(caseId), "r");
     }
@@ -376,7 +378,7 @@ contract InvariantTest is Test {
             uint256 allFees;
             for (uint256 i = 0; i < ms.length; i++) {
                 allFees += ms[i].fees;
-                assertLe(ms[i].fees, 20 * ms[i].fee);
+                assertLe(ms[i].fees, escrow.maxFees(c.courtSize) * ms[i].fee);
                 assertLt(ms[i].fees, ms[i].budget);
                 if (ms[i].state == CampaignEscrow.MilestoneState.PAID) {
                     paidBudgets += ms[i].budget;

@@ -27,9 +27,9 @@ contract CampaignEscrow is ReentrancyGuard, IConflictSource {
     }
     /// Which court is ruling on the current submission.
     enum CourtStage {
-        FIRST, // three Judges
+        FIRST, // three or five Judges, as the campaign chose
         EXTENSION, // two more, after a split PASS
-        APPEAL // five new Judges, after a PASS was appealed
+        APPEAL // two more than the first court, all new, after a PASS was appealed
     }
     enum EndReason {
         NONE,
@@ -46,6 +46,7 @@ contract CampaignEscrow is ReentrancyGuard, IConflictSource {
         uint64 fundingDeadline; // of the round that is open
         uint64 roundWindow; // 0: the whole goal is raised at once; else: time to fund each later milestone
         uint8 current; // index of the milestone in progress
+        uint8 courtSize; // seats of a first court: 3 or 5
         uint256 goal;
         uint256 feeBps; // Judge fee, as a share of each milestone budget
         uint256 raised;
@@ -79,10 +80,8 @@ contract CampaignEscrow is ReentrancyGuard, IConflictSource {
     uint256 public constant MAX_MILESTONES = 8;
     uint256 public constant MAX_TEXT_BYTES = 8192;
     uint256 public constant BPS = 10_000;
-    /// A milestone sees at most two submissions. Each can cost it a first court (3 fees), an
-    /// extension (2) and, when an appeal overturns the PASS, the appeal court (5).
-    uint256 public constant MAX_FEES_PER_MILESTONE = 20;
-    uint256 public constant APPEAL_SEATS = 5;
+    /// An appeal court has this many more seats than the first court.
+    uint256 public constant APPEAL_EXTRA_SEATS = 2;
     /// Part of the appeal bond that goes to the creator when the appeal changes nothing, in fees.
     uint256 public constant DELAY_COMPENSATION_FEES = 3;
 
@@ -110,7 +109,7 @@ contract CampaignEscrow is ReentrancyGuard, IConflictSource {
     mapping(address => uint256) public bondCredit;
     uint256 public depositsHeld;
     /// Who paid how much of the appeal bond of the campaign's current submission. At most
-    /// eight entries: each is at least one fee, or whatever was still missing.
+    /// ten entries: each is at least one fee, or whatever was still missing.
     mapping(uint256 => address[]) private _appealBackers;
     mapping(uint256 => uint256[]) private _appealAmounts;
 
@@ -233,36 +232,40 @@ contract CampaignEscrow is ReentrancyGuard, IConflictSource {
     ///        campaign is funded by milestone: `fundingDeadline` closes the round for the first
     ///        milestone, and each later milestone gets a round of this length once the one
     ///        before it has been paid.
+    /// @param courtSize seats of the first court on each submission: 3, or 5 for fewer wrong
+    ///        rulings at the price of more Judge fees. The appeal court has two more.
     function createCampaign(
         uint256 goal,
         uint64 fundingDeadline,
         uint64 roundWindow,
         uint256 feeBps,
+        uint8 courtSize,
         uint256[] calldata budgets,
         uint64[] calldata submitWindows,
         string calldata terms
     ) external returns (uint256 campaignId) {
-        uint256 count = budgets.length;
         if (
-            count == 0 || count > MAX_MILESTONES || submitWindows.length != count
-                || fundingDeadline <= block.timestamp || bytes(terms).length == 0
-                || bytes(terms).length > MAX_TEXT_BYTES
+            budgets.length == 0 || budgets.length > MAX_MILESTONES
+                || submitWindows.length != budgets.length || fundingDeadline <= block.timestamp
+                || bytes(terms).length == 0 || bytes(terms).length > MAX_TEXT_BYTES
+                || (courtSize != 3 && courtSize != 5)
         ) revert InvalidTerms();
 
         campaignId = ++campaignCount;
-        if (_storeMilestones(campaignId, feeBps, budgets, submitWindows) != goal) {
+        if (
+            _storeMilestones(campaignId, feeBps, maxFees(courtSize), budgets, submitWindows) != goal
+        ) {
             revert InvalidTerms();
         }
-
-        Campaign storage c = _campaigns[campaignId];
-        c.creator = msg.sender;
-        c.state = CampaignState.FUNDING;
-        c.fundingDeadline = fundingDeadline;
-        c.roundWindow = roundWindow;
-        c.goal = goal;
-        c.feeBps = feeBps;
-        c.termsHash = keccak256(bytes(terms));
-        _textBlocks[campaignId].push(uint64(block.number));
+        _storeCampaign(
+            campaignId,
+            goal,
+            fundingDeadline,
+            roundWindow,
+            feeBps,
+            courtSize,
+            keccak256(bytes(terms))
+        );
         emit CampaignCreated(
             campaignId,
             msg.sender,
@@ -271,14 +274,36 @@ contract CampaignEscrow is ReentrancyGuard, IConflictSource {
             feeBps,
             budgets,
             submitWindows,
-            c.termsHash,
+            keccak256(bytes(terms)),
             terms
         );
+    }
+
+    function _storeCampaign(
+        uint256 campaignId,
+        uint256 goal,
+        uint64 fundingDeadline,
+        uint64 roundWindow,
+        uint256 feeBps,
+        uint8 courtSize,
+        bytes32 termsHash
+    ) private {
+        Campaign storage c = _campaigns[campaignId];
+        c.creator = msg.sender;
+        c.state = CampaignState.FUNDING;
+        c.fundingDeadline = fundingDeadline;
+        c.roundWindow = roundWindow;
+        c.goal = goal;
+        c.feeBps = feeBps;
+        c.courtSize = courtSize;
+        c.termsHash = termsHash;
+        _textBlocks[campaignId].push(uint64(block.number));
     }
 
     function _storeMilestones(
         uint256 campaignId,
         uint256 feeBps,
+        uint256 feeCap,
         uint256[] calldata budgets,
         uint64[] calldata submitWindows
     ) private returns (uint256 total) {
@@ -286,7 +311,7 @@ contract CampaignEscrow is ReentrancyGuard, IConflictSource {
         for (uint256 i = 0; i < budgets.length; i++) {
             uint256 fee = budgets[i] * feeBps / BPS;
             // Judges are paid, and the worst case of fees still leaves the creator something.
-            if (fee == 0 || budgets[i] <= MAX_FEES_PER_MILESTONE * fee || submitWindows[i] == 0) {
+            if (fee == 0 || budgets[i] <= feeCap * fee || submitWindows[i] == 0) {
                 revert InvalidTerms();
             }
             total += budgets[i];
@@ -484,9 +509,10 @@ contract CampaignEscrow is ReentrancyGuard, IConflictSource {
             // Two FAIL votes of three, or no third PASS vote from the extension.
             _resolveHeld(m, 0);
             _applyRuling(campaignId, c, index, m, outcome);
-        } else if (stage == CourtStage.FIRST && pass < 3) {
-            // A split PASS does not stand on its own: a PASS needs three PASS votes. Two more
-            // Judges are drawn, and one PASS vote from them completes it.
+        } else if (stage == CourtStage.FIRST && pass < c.courtSize) {
+            // A split PASS does not stand on its own: a PASS needs as many PASS votes as the
+            // first court has seats. Two more Judges are drawn, and one PASS vote from them
+            // completes it.
             m.firstCaseId = m.caseId;
             m.stage = CourtStage.EXTENSION;
             m.courts = 1;
@@ -521,10 +547,11 @@ contract CampaignEscrow is ReentrancyGuard, IConflictSource {
             _payAppealBackers(campaignId, m, bond - feePaid - compensation);
             emit AppealResolved(campaignId, index, outcome, false, 0, 0);
         } else {
-            // Overturned. The Judges who voted PASS lose their stake: all of it against four
-            // or five FAIL votes, half when the appeal court itself was split three to two.
+            // Overturned. The Judges who voted PASS lose their stake: all of it when at most
+            // one Judge of the appeal court voted PASS or stayed away, half otherwise.
             uint256 failVotes = feePaid / m.fee - pass;
-            uint256 slashed = _resolveHeld(m, failVotes >= 4 ? BPS : BPS / 2);
+            uint256 slashed =
+                _resolveHeld(m, failVotes + 1 >= c.courtSize + APPEAL_EXTRA_SEATS ? BPS : BPS / 2);
             uint256 reward = slashed / 2;
             // The other half pays the appeal court, then gives back fees this submission
             // already cost the milestone. Whatever is still left also goes to the appellant.
@@ -548,19 +575,21 @@ contract CampaignEscrow is ReentrancyGuard, IConflictSource {
         _applyRuling(campaignId, c, index, m, outcome);
     }
 
-    /// @notice What an appellant must post: the five fees of the appeal court plus the
-    ///         compensation the creator receives if the appeal changes nothing.
+    /// @notice What an appeal needs: the fees of the appeal court plus the compensation the
+    ///         creator receives if the appeal changes nothing.
     function appealBond(uint256 campaignId, uint256 milestoneId) public view returns (uint256) {
-        return (APPEAL_SEATS + DELAY_COMPENSATION_FEES) * _milestones[campaignId][milestoneId].fee;
+        return (_campaigns[campaignId].courtSize + APPEAL_EXTRA_SEATS + DELAY_COMPENSATION_FEES)
+            * _milestones[campaignId][milestoneId].fee;
     }
 
     function _openCourt(uint256 campaignId, uint256 index, Milestone storage m, uint256 excluded)
         private
         returns (uint256)
     {
+        uint8 first = _campaigns[campaignId].courtSize;
         uint8 size = m.stage == CourtStage.FIRST
-            ? 3
-            : m.stage == CourtStage.EXTENSION ? 2 : uint8(APPEAL_SEATS);
+            ? first
+            : m.stage == CourtStage.EXTENSION ? 2 : first + uint8(APPEAL_EXTRA_SEATS);
         return court.openCase(campaignId, index, m.evidenceHash, m.fee, m.budget, excluded, size);
     }
 
@@ -653,6 +682,13 @@ contract CampaignEscrow is ReentrancyGuard, IConflictSource {
 
     function isConflicted(uint256 campaignId, address who) external view returns (bool) {
         return who == _campaigns[campaignId].creator || contributionOf[campaignId][who] != 0;
+    }
+
+    /// @notice The most Judge fees one milestone can be charged. It sees at most two
+    ///         submissions; each can cost a first court, an extension of two and, when an
+    ///         appeal overturns the PASS, the appeal court: 20 fees with three seats, 28 with five.
+    function maxFees(uint256 courtSize) public pure returns (uint256) {
+        return 2 * (2 * courtSize + 2 + APPEAL_EXTRA_SEATS);
     }
 
     /// @notice Who has paid how much of the appeal bond of the current submission.

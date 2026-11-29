@@ -55,6 +55,11 @@ abstract contract Base is Test {
         return 0;
     }
 
+    /// Seats of the fixture campaign's first court; FiveSeats.t.sol asks for five.
+    function _courtSize() internal pure virtual returns (uint8) {
+        return 3;
+    }
+
     function _fundAccount(address who) internal {
         usdc.mint(who, 1_000_000 * USDC);
         vm.startPrank(who);
@@ -86,6 +91,7 @@ abstract contract Base is Test {
             uint64(block.timestamp) + 30 * DAY,
             roundWindow,
             RATE,
+            _courtSize(),
             budgets,
             windows,
             "{terms}"
@@ -128,7 +134,10 @@ abstract contract Base is Test {
             try court.claimSeat(caseId) { } catch { }
         }
         vm.warp(court.getCase(caseId).drawDeadline);
-        seated = court.getCase(caseId).judges;
+        address[9] memory all = court.getCase(caseId).judges;
+        for (uint256 i = 0; i < 7; i++) {
+            seated[i] = all[i];
+        }
     }
 
     function _draw(uint256 caseId) internal returns (address[3] memory seated) {
